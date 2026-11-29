@@ -449,8 +449,11 @@ chamber_of(const std::vector<Operation>& ops, const Mat3& projector, const Vec3&
   }
   std::vector<Vec3> normals;
   for (const Operation& op : ops) {
-    const Vec3 img = projector * (op.matrix * t);
-    Vec3 n = projector * (img - t);
+    const Vec3 gt = op.matrix * t;
+    if ((gt - projector * gt).norm() > tol) {
+      continue; // off-stratum images are not chamber walls
+    }
+    Vec3 n = projector * (gt - t);
     if (n.norm() < tol) {
       continue;
     }
@@ -1005,15 +1008,15 @@ Analysis WyckoffPlan::assemble(const std::vector<Vec3>& au_positions) const {
     }
     const Vec3& raw = au_positions[oi];
     Vec3 p;
-    if (site->degrees_of_freedom == 0) {
-      if (raw.norm() > kPosTol) {
-        throw Error("assemble: origin site requires a near-zero position");
-      }
-      p = Vec3::Zero();
-    } else {
-      if (raw.norm() < kPosTol) {
+    if (raw.norm() <= kPosTol) {
+      // dof-0 origin, or multiplicity-1 strata (Cn / Cs / C1) that contain it.
+      if (site->degrees_of_freedom != 0 && site->multiplicity != 1) {
         throw Error("assemble: non-origin site requires a non-zero position");
       }
+      p = Vec3::Zero();
+    } else if (site->degrees_of_freedom == 0) {
+      throw Error("assemble: origin site requires a near-zero position");
+    } else {
       const std::vector<Vec3> probe = expand_orbit(ops, raw, kPosTol);
       double best_res = 1e300;
       std::size_t best_k = 0;

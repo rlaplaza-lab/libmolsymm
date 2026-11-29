@@ -162,6 +162,68 @@ void test_assemble_molecules() {
   }
 }
 
+const molsymm::WyckoffSite* site_by_label(const std::vector<molsymm::WyckoffSite>& sites,
+                                          const std::string& label) {
+  for (const auto& s : sites) {
+    if (s.label == label) {
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+void test_origin_on_multiplicity_one() {
+  for (const char* pg : {"C1", "Cs", "C2"}) {
+    auto a = molsymm::assemble_from_au(pg, {8}, {molsymm::Vec3::Zero()}, {"1a"});
+    expect(a.point_group == pg && a.molecule.size() == 1, std::string(pg) + " origin assemble");
+  }
+  {
+    auto a = molsymm::assemble_from_au(
+        "C2v", {8, 1}, {molsymm::Vec3::Zero(), molsymm::Vec3(0, 0.7572, -0.4692)}, {"1a", "2b"});
+    expect(a.point_group == "C2v" && a.molecule.size() == 3, "C2v O-at-origin assemble");
+    expect(molsymm::analyze(a.molecule).point_group == "C2v", "C2v O-at-origin analyze");
+  }
+}
+
+void test_chambers_and_site_symmetry() {
+  const auto td = molsymm::wyckoff_positions("Td");
+  const molsymm::WyckoffSite* site4 = site_by_label(td, "4a");
+  expect(site4 != nullptr, "Td has 4a");
+  if (site4 != nullptr) {
+    const molsymm::Vec3 plus = molsymm::Vec3(1, 1, 1).normalized();
+    bool both_ok = true;
+    for (const molsymm::Vec3& n : site4->chamber) {
+      if (n.dot(plus) <= 0.0 || n.dot(-plus) <= 0.0) {
+        both_ok = false;
+        break;
+      }
+    }
+    expect(both_ok, "Td 4a chamber accepts both C3 rays");
+  }
+
+  const auto oh = molsymm::wyckoff_positions("Oh");
+  for (const auto& s : oh) {
+    if (s.multiplicity == 24) {
+      expect(static_cast<int>(s.chamber.size()) <= 8, "Oh " + s.label + " chamber walls <= 8");
+    }
+  }
+  const molsymm::WyckoffSite* oh_1a = site_by_label(oh, "1a");
+  const molsymm::WyckoffSite* oh_6a = site_by_label(oh, "6a");
+  expect(oh_1a != nullptr && oh_1a->site_symmetry == "Oh", "Oh 1a site symmetry Oh");
+  expect(oh_6a != nullptr && oh_6a->site_symmetry == "C4v", "Oh 6a site symmetry C4v");
+
+  const auto c2v = molsymm::wyckoff_positions("C2v");
+  const molsymm::WyckoffSite* c2v_1a = site_by_label(c2v, "1a");
+  expect(c2v_1a != nullptr && c2v_1a->site_symmetry == "C2v", "C2v 1a site symmetry C2v");
+  int n_cs_mirrors = 0;
+  for (const auto& s : c2v) {
+    if (s.multiplicity == 2 && s.degrees_of_freedom == 2 && s.site_symmetry == "Cs") {
+      ++n_cs_mirrors;
+    }
+  }
+  expect(n_cs_mirrors == 2, "C2v has two Cs mirror sites");
+}
+
 void test_errors() {
   bool threw = false;
   try {
@@ -182,6 +244,14 @@ void test_errors() {
 
   threw = false;
   try {
+    (void)molsymm::assemble_from_au("Oh", {9}, {molsymm::Vec3::Zero()}, {"6a"});
+  } catch (const molsymm::Error&) {
+    threw = true;
+  }
+  expect(threw, "Oh 6a at origin throws");
+
+  threw = false;
+  try {
     (void)molsymm::assemble_from_au(
         "Oh", {9, 9}, {molsymm::Vec3(0, 0, 1.0), molsymm::Vec3(0, 0, 1.0)}, {"6a", "6a"});
   } catch (const molsymm::Error&) {
@@ -197,6 +267,8 @@ void test_wyckoff() {
   test_oh_plans();
   test_d2h_axes();
   test_assemble_molecules();
+  test_origin_on_multiplicity_one();
+  test_chambers_and_site_symmetry();
   test_errors();
   if (g_failed) {
     throw std::runtime_error(std::to_string(g_failed) + " wyckoff failures (" +
