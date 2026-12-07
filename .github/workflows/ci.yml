@@ -184,7 +184,8 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         # Exclude combinatorial audits (own target); they run on Debug/Release/coverage.
-        run: ctest --test-dir build --output-on-failure --timeout 180 -E 'audit'
+        # ASan/UBSan + Wyckoff coverage often needs >3 min on GHA runners.
+        run: ctest --test-dir build --output-on-failure --timeout 600 -E 'audit'
 
   coverage:
     name: coverage
