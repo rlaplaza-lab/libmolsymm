@@ -24,6 +24,7 @@ classifiers = [
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Scientific/Engineering :: Chemistry",
 ]
 dependencies = [
@@ -52,7 +53,7 @@ MOLSYMM_BUILD_FORTRAN = "OFF"
 MOLSYMM_BUILD_SHARED = "OFF"
 
 [tool.cibuildwheel]
-build = "cp311-* cp312-* cp313-*"
+build = "cp311-* cp312-* cp313-* cp314-*"
 skip = "*-musllinux_* *-win32 *i686*"
 test-requires = ["pytest", "numpy"]
 test-command = "python -m pytest {project}/tests/test_python.py {project}/tests/test_python_types.py -q"
