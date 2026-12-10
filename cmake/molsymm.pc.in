@@ -1,9 +1,11 @@
 prefix=@CMAKE_INSTALL_PREFIX@
-libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
-includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+libdir=@MOLSYMM_PC_LIBDIR@
+includedir=@MOLSYMM_PC_INCLUDEDIR@
 
 Name: molsymm
 Description: Molecular point-group symmetry library
 Version: @PROJECT_VERSION@
+Requires: eigen3 >= 3.4
 Libs: -L${libdir} -lmolsymm
+Libs.private: -lstdc++ -lm
 Cflags: -I${includedir}

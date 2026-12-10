@@ -186,20 +186,29 @@ CharacterTable table_d2d() {
   return ct;
 }
 
-CharacterTable table_oh() {
+CharacterTable inversion_product_table(const CharacterTable& proper,
+                                       std::initializer_list<const char*> improper_labels,
+                                       std::initializer_list<std::size_t> col_map) {
   CharacterTable ct;
-  ct.class_labels = {"E", "8C3", "6C2", "6C4", "3C2", "i", "6S4", "8S6", "3σh", "6σd"};
-  ct.class_sizes = {1, 8, 6, 6, 3, 1, 6, 8, 3, 6};
-  add_irrep(ct, "A1g", 1, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
-  add_irrep(ct, "A2g", 1, {1, 1, -1, -1, 1, 1, -1, 1, 1, -1});
-  add_irrep(ct, "Eg", 2, {2, -1, 0, 0, 2, 2, 0, -1, 2, 0});
-  add_irrep(ct, "T1g", 3, {3, 0, -1, 1, -1, 3, 1, 0, -1, -1});
-  add_irrep(ct, "T2g", 3, {3, 0, 1, -1, -1, 3, -1, 0, -1, 1});
-  add_irrep(ct, "A1u", 1, {1, 1, 1, 1, 1, -1, -1, -1, -1, -1});
-  add_irrep(ct, "A2u", 1, {1, 1, -1, -1, 1, -1, 1, -1, -1, 1});
-  add_irrep(ct, "Eu", 2, {2, -1, 0, 0, 2, -2, 0, 1, -2, 0});
-  add_irrep(ct, "T1u", 3, {3, 0, -1, 1, -1, -3, -1, 0, 1, 1});
-  add_irrep(ct, "T2u", 3, {3, 0, 1, -1, -1, -3, 1, 0, 1, -1});
+  ct.class_labels = proper.class_labels;
+  for (const char* lab : improper_labels) {
+    ct.class_labels.emplace_back(lab);
+  }
+  ct.class_sizes = proper.class_sizes;
+  for (std::size_t c : col_map) {
+    ct.class_sizes.push_back(proper.class_sizes[c]);
+  }
+  for (bool odd : {false, true}) {
+    const char* suffix = odd ? "u" : "g";
+    const double sgn = odd ? -1.0 : 1.0;
+    for (std::size_t i = 0; i < proper.irrep_names.size(); ++i) {
+      std::vector<double> row = proper.characters[i];
+      for (std::size_t c : col_map) {
+        row.push_back(sgn * proper.characters[i][c]);
+      }
+      add_irrep(ct, proper.irrep_names[i] + suffix, proper.irrep_dims[i], row);
+    }
+  }
   return ct;
 }
 
@@ -215,16 +224,7 @@ CharacterTable table_t() {
 }
 
 CharacterTable table_th() {
-  CharacterTable ct;
-  ct.class_labels = {"E", "4C3", "4C3^2", "3C2", "i", "4S6", "4S6^5", "3σh"};
-  ct.class_sizes = {1, 4, 4, 3, 1, 4, 4, 3};
-  add_irrep(ct, "Ag", 1, {1, 1, 1, 1, 1, 1, 1, 1});
-  add_irrep(ct, "Eg", 2, {2, -1, -1, 2, 2, -1, -1, 2});
-  add_irrep(ct, "Tg", 3, {3, 0, 0, -1, 3, 0, 0, -1});
-  add_irrep(ct, "Au", 1, {1, 1, 1, 1, -1, -1, -1, -1});
-  add_irrep(ct, "Eu", 2, {2, -1, -1, 2, -2, 1, 1, -2});
-  add_irrep(ct, "Tu", 3, {3, 0, 0, -1, -3, 0, 0, 1});
-  return ct;
+  return inversion_product_table(table_t(), {"i", "4S6", "4S6^5", "3σh"}, {0, 1, 2, 3});
 }
 
 CharacterTable double_irreps(const CharacterTable& base,
@@ -292,17 +292,6 @@ bool is_prime_in_plane(const Vec3& axis, int n) {
     return td < period;
   }
   return t < half;
-}
-
-bool is_half_turn_rotation(const Operation& op) {
-  if (op.kind != OperationKind::ProperRotation || op.order < 2) {
-    return false;
-  }
-  if (op.order == 2) {
-    return true;
-  }
-  return (op.order % 2 == 0 && op.power == op.order / 2) ||
-         std::abs(op.matrix.trace() + 1.0) < 1e-4;
 }
 
 int e_index(const std::string& base) {
@@ -438,22 +427,8 @@ CharacterTable table_o() {
   return ct;
 }
 
-CharacterTable table_ih() {
-  CharacterTable ct;
-  ct.class_labels = {"E", "12C5", "12C5^2", "20C3", "15C2", "i", "12S10", "12S10^3", "20S6", "15σ"};
-  ct.class_sizes = {1, 12, 12, 20, 15, 1, 12, 12, 20, 15};
-  const double phi = 0.5 * (1.0 + std::sqrt(5.0));
-  add_irrep(ct, "Ag", 1, {1, 1, 1, 1, 1, 1, 1, 1, 1, 1});
-  add_irrep(ct, "T1g", 3, {3, phi, 1 - phi, 0, -1, 3, 1 - phi, phi, 0, -1});
-  add_irrep(ct, "T2g", 3, {3, 1 - phi, phi, 0, -1, 3, phi, 1 - phi, 0, -1});
-  add_irrep(ct, "Gg", 4, {4, -1, -1, 1, 0, 4, -1, -1, 1, 0});
-  add_irrep(ct, "Hg", 5, {5, 0, 0, -1, 1, 5, 0, 0, -1, 1});
-  add_irrep(ct, "Au", 1, {1, 1, 1, 1, 1, -1, -1, -1, -1, -1});
-  add_irrep(ct, "T1u", 3, {3, phi, 1 - phi, 0, -1, -3, phi - 1, -phi, 0, 1});
-  add_irrep(ct, "T2u", 3, {3, 1 - phi, phi, 0, -1, -3, -phi, phi - 1, 0, 1});
-  add_irrep(ct, "Gu", 4, {4, -1, -1, 1, 0, -4, 1, 1, -1, 0});
-  add_irrep(ct, "Hu", 5, {5, 0, 0, -1, 1, -5, 0, 0, 1, -1});
-  return ct;
+CharacterTable table_oh() {
+  return inversion_product_table(table_o(), {"i", "6S4", "8S6", "3σh", "6σd"}, {0, 3, 1, 4, 2});
 }
 
 CharacterTable table_i() {
@@ -467,6 +442,11 @@ CharacterTable table_i() {
   add_irrep(ct, "G", 4, {4, -1, -1, 1, 0});
   add_irrep(ct, "H", 5, {5, 0, 0, -1, 1});
   return ct;
+}
+
+CharacterTable table_ih() {
+  return inversion_product_table(
+      table_i(), {"i", "12S10", "12S10^3", "20S6", "15σ"}, {0, 2, 1, 3, 4});
 }
 
 CharacterTable table_cinfv() {
@@ -601,9 +581,7 @@ int abstract_class_index(const std::string& fam,
     if (rep.kind == OperationKind::ProperRotation && rep.order == 3) {
       return 1;
     }
-    // Face-axis C2 may be stored as C4^2 (order 4) when Td is taken from O/Oh.
-    if (rep.kind == OperationKind::ProperRotation &&
-        (rep.order == 2 || rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4)) {
+    if (is_half_turn_rotation(rep)) {
       return 2;
     }
     if (rep.kind == OperationKind::ImproperRotation && rep.order == 4) {
@@ -619,72 +597,34 @@ int abstract_class_index(const std::string& fam,
     if (rep.kind == OperationKind::ImproperRotation && rep.order == 4) {
       return 1;
     }
-    if (rep.kind == OperationKind::ProperRotation) {
-      const bool on_z = rep.axis.norm() > 1e-12 && std::abs(rep.axis.normalized().z()) > 0.9;
-      // 180° rotations may be stored as C4^2 (order 4) when taken from O/Oh.
-      const bool is_180 =
-          rep.order == 2 || rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4;
-      if (is_180) {
-        return on_z ? 2 : 3; // C2 vs 2C2'
-      }
+    if (is_half_turn_rotation(rep)) {
+      return axis_on_z(rep) ? 2 : 3;
     }
     if (rep.kind == OperationKind::Reflection) {
       return 4;
     }
-  } else if (fam == "T") {
+  } else if (fam == "T" || fam == "Th") {
     if (rep.kind == OperationKind::Identity) {
       return 0;
     }
     if (rep.kind == OperationKind::ProperRotation && rep.order == 3) {
-      const int p = canonical_rotation_power(rep);
-      return (p == 1) ? 1 : 2; // 4C3 vs 4C3^2
+      return (canonical_rotation_power(rep) == 1) ? 1 : 2;
     }
-    // Face-axis C2 may be stored as C4^2 (order 4) when T is taken from O/Oh.
-    if (rep.kind == OperationKind::ProperRotation &&
-        (rep.order == 2 || rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4)) {
+    if (is_half_turn_rotation(rep)) {
       return 3;
     }
-  } else if (fam == "Th") {
-    if (rep.kind == OperationKind::Identity) {
-      return 0;
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 3) {
-      const int p = canonical_rotation_power(rep);
-      return (p == 1) ? 1 : 2;
-    }
-    if (rep.kind == OperationKind::ProperRotation &&
-        (rep.order == 2 || rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4)) {
-      return 3;
-    }
-    if (rep.kind == OperationKind::Inversion) {
-      return 4;
-    }
-    if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
-      // Real Th characters are identical on 4S6 and 4S6^5; labels are split in
-      // build_character_table after conjugacy classes are known.
-      return 5;
-    }
-    if (rep.kind == OperationKind::Reflection) {
-      return 7;
-    }
-  } else if (fam == "O") {
-    if (rep.kind == OperationKind::Identity) {
-      return 0;
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 3) {
-      return 1;
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 4) {
-      // C4^2 belongs to the face-axis 3C2 class, not 6C4.
-      if (rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4) {
+    if (fam == "Th") {
+      if (rep.kind == OperationKind::Inversion) {
         return 4;
       }
-      return 3;
+      if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
+        return 5;
+      }
+      if (rep.kind == OperationKind::Reflection) {
+        return 7;
+      }
     }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 2) {
-      return axis_parallel_to_c4(rep.axis, ops) ? 4 : 2;
-    }
-  } else if (fam == "Oh") {
+  } else if (fam == "O" || fam == "Oh") {
     if (rep.kind == OperationKind::Identity) {
       return 0;
     }
@@ -692,41 +632,26 @@ int abstract_class_index(const std::string& fam,
       return 1;
     }
     if (rep.kind == OperationKind::ProperRotation && rep.order == 4) {
-      if (rotation_power(rep) == 2 || std::abs(rep.matrix.trace() + 1.0) < 1e-4) {
-        return 4; // 3C2
-      }
-      return 3; // 6C4
+      return is_half_turn_rotation(rep) ? 4 : 3;
     }
     if (rep.kind == OperationKind::ProperRotation && rep.order == 2) {
       return axis_parallel_to_c4(rep.axis, ops) ? 4 : 2;
     }
-    if (rep.kind == OperationKind::Inversion) {
-      return 5;
+    if (fam == "Oh") {
+      if (rep.kind == OperationKind::Inversion) {
+        return 5;
+      }
+      if (rep.kind == OperationKind::ImproperRotation && rep.order == 4) {
+        return 6;
+      }
+      if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
+        return 7;
+      }
+      if (rep.kind == OperationKind::Reflection) {
+        return axis_parallel_to_c4(rep.axis, ops) ? 8 : 9;
+      }
     }
-    if (rep.kind == OperationKind::ImproperRotation && rep.order == 4) {
-      return 6;
-    }
-    if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
-      return 7;
-    }
-    if (rep.kind == OperationKind::Reflection) {
-      return axis_parallel_to_c4(rep.axis, ops) ? 8 : 9; // σh vs σd
-    }
-  } else if (fam == "I") {
-    if (rep.kind == OperationKind::Identity) {
-      return 0;
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 5) {
-      const int p = canonical_rotation_power(rep);
-      return (p == 1 || p == 4) ? 1 : 2; // C5 vs C5^2
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 3) {
-      return 3;
-    }
-    if (rep.kind == OperationKind::ProperRotation && rep.order == 2) {
-      return 4;
-    }
-  } else if (fam == "Ih") {
+  } else if (fam == "I" || fam == "Ih") {
     if (rep.kind == OperationKind::Identity) {
       return 0;
     }
@@ -740,18 +665,20 @@ int abstract_class_index(const std::string& fam,
     if (rep.kind == OperationKind::ProperRotation && rep.order == 2) {
       return 4;
     }
-    if (rep.kind == OperationKind::Inversion) {
-      return 5;
-    }
-    if (rep.kind == OperationKind::ImproperRotation && rep.order == 10) {
-      const int p = canonical_rotation_power(rep);
-      return (p == 1 || p == 9) ? 6 : 7; // S10 vs S10^3
-    }
-    if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
-      return 8;
-    }
-    if (rep.kind == OperationKind::Reflection) {
-      return 9;
+    if (fam == "Ih") {
+      if (rep.kind == OperationKind::Inversion) {
+        return 5;
+      }
+      if (rep.kind == OperationKind::ImproperRotation && rep.order == 10) {
+        const int p = canonical_rotation_power(rep);
+        return (p == 1 || p == 9) ? 6 : 7;
+      }
+      if (rep.kind == OperationKind::ImproperRotation && rep.order == 6) {
+        return 8;
+      }
+      if (rep.kind == OperationKind::Reflection) {
+        return 9;
+      }
     }
   }
   throw Error("unmapped conjugacy class for group " + fam);

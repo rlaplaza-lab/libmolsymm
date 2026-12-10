@@ -92,6 +92,7 @@ molsymm_assembly* asm_ = NULL;
 molsymm_subgroup_assembly(a, "C2", &asm_);
 molsymm_assemble(asm_, piece_xyz, xyz_out);  /* piece_xyz concatenated */
 molsymm_free_assembly(asm_);
+molsymm_free(a);
 /* Constructive Wyckoff: */
 molsymm_wyckoff_table* wt = NULL;
 molsymm_wyckoff_positions("Oh", &wt);
@@ -107,6 +108,7 @@ molsymm_zatom rows[] = {
 };
 molsymm_analyze_zmatrix(rows, 3, 1e-3, &a);
 molsymm_zmatrix_to_xyz(rows, 3, xyz_out);
+molsymm_free(a);
 ```
 
 ## Python
@@ -121,18 +123,19 @@ positions = np.array([[0.0, 0.0, 0.1173],
 a = molsymm.analyze([8, 1, 1], positions)
 # a.point_group, a.order, a.symmetry_number, a.subgroups
 # a.operations, a.irrep_names, a.atomic_numbers, a.frame_xyz
-a.select_subgroup("Cs")
-rms, xyz = a.symmetrize()
-# Project geometry and any supplied forces / Hessian onto a named group:
-out = molsymm.symmetrize([8, 1, 1], positions, "C2v", forces=forces, primary=1e-2)
-# out.rmsd; np.asarray(out.positions) is (n,3); forces / hessian are None when omitted
-d = a.displacements(step=1e-3)  # d.n, d.plus, d.minus
-# d.gradient_from_energies(ep, em); d.hessian_from_gradients(gp, gm)
-
 frag = a.fragmentation()  # .representatives, .mask, .copies, .free_axes
 xyz = frag.reconstruct(positions[frag.representatives])
 asmbl = a.subgroup_assembly("C2")
 xyz = asmbl.assemble([positions[atoms] for atoms in asmbl.pieces])
+
+a.select_subgroup("Cs")
+rms, xyz = a.symmetrize()
+# Project geometry and any supplied forces / Hessian onto a named group:
+forces = np.zeros_like(positions)
+out = molsymm.symmetrize([8, 1, 1], positions, "C2v", forces=forces, primary=1e-2)
+# out.rmsd; np.asarray(out.positions) is (n,3); forces / hessian are None when omitted
+d = a.displacements(step=1e-3)  # d.n, d.plus, d.minus
+# d.gradient_from_energies(ep, em); d.hessian_from_gradients(gp, gm)
 
 sites = molsymm.wyckoff_positions("Oh")
 plans = molsymm.wyckoff_plans("Oh", [16, 9, 9, 9, 9, 9, 9])
@@ -169,7 +172,9 @@ call ms_release_fragmentation(fhandle)
 call ms_subgroup_assembly(handle, "C2", ahandle, status)
 call ms_assemble(ahandle, piece_xyz, xyz_out, status)   ! piece_xyz is (3,nasym)
 call ms_release_assembly(ahandle)
+call ms_release(handle)
 call ms_wyckoff_positions("Oh", thandle, status)
+call ms_release_wyckoff_table(thandle)
 call ms_assemble_from_au("Oh", z_au, au_xyz, site_labels, handle, status)
 call ms_release(handle)
 
@@ -177,6 +182,7 @@ type(ms_zatom) :: rows(3)
 ! fill atomic_number, bond_to, distance, angle_to, angle, …
 call ms_analyze_zmatrix(rows, handle, status)
 call ms_zmatrix_to_xyz(rows, xyz, status)
+call ms_release(handle)
 ```
 
 ## License

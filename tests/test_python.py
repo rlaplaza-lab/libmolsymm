@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
+import numpy.typing as npt
 
 import molsymm
 
 if TYPE_CHECKING:
     from molsymm import ZMatrixRow
+
+Float64Array = npt.NDArray[np.float64]
 
 DATA_DIR = Path(os.environ.get("MOLSYMM_TEST_DATA_DIR", Path(__file__).parent / "data"))
 MANIFEST = DATA_DIR / "manifest_smoke.tsv"
@@ -93,7 +96,7 @@ def _atomic_number(symbol: str) -> int:
     return _SYMBOLS[symbol]
 
 
-def load_xyz(path: Path) -> tuple[list[int], np.ndarray]:
+def load_xyz(path: Path) -> tuple[list[int], Float64Array]:
     lines = path.read_text().splitlines()
     nat = int(lines[0].strip())
     numbers: list[int] = []
@@ -151,7 +154,7 @@ def test_synthetic_water() -> None:
     assert np.allclose(asmbl.assemble(pieces), positions, atol=1e-6)
 
 
-def _synthetic_benzene() -> tuple[list[int], np.ndarray]:
+def _synthetic_benzene() -> tuple[list[int], Float64Array]:
     zs: list[int] = []
     xyz: list[list[float]] = []
     for i in range(6):
@@ -324,17 +327,98 @@ def test_symmetrize_benzene_subgroup() -> None:
 
 def test_symmetrize_co2() -> None:
     numbers = [6, 8, 8]
-    positions = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.16], [0.0, 0.0, -1.16]])
+    positions = np.array([[0.0, 0.0, 0.015], [0.0, 0.0, 1.16], [0.0, 0.0, -1.16]])
     forces = np.zeros((3, 3))
     forces[0, 0] = 0.1
     forces[1, 2] = 0.2
     forces[2, 2] = -0.15
-    out = molsymm.symmetrize(numbers, positions, "Dinfh", forces=forces)
+    out = molsymm.symmetrize(numbers, positions, "Dinfh", forces=forces, primary=5e-2)
+    pos = np.asarray(out.positions, dtype=float)
+    assert abs(pos[0, 2] - 0.5 * (pos[1, 2] + pos[2, 2])) < 1e-12
+    assert molsymm.analyze(numbers, pos).point_group == "Dinfh"
     assert out.forces is not None
     fout = np.asarray(out.forces, dtype=float)
     assert abs(fout[0, 0]) < 1e-10
     assert abs(fout[1, 2] + fout[2, 2]) < 1e-10
     assert abs(abs(fout[1, 2]) - 0.175) < 1e-10
+
+
+def test_regressions_and_kwargs() -> None:
+    numbers = [8, 1, 1]
+    positions = np.array([[0.0, 0.0, 0.1173], [0.0, 0.7572, -0.4692], [0.0, -0.7572, -0.4692]])
+    a = molsymm.analyze(numbers, positions)
+    a.select_subgroup(name="Cs")
+    assert a.point_group == "Cs"
+
+    d = molsymm.analyze(numbers, positions).displacements(step=1e-3)
+    g = d.gradient_from_energies(ep=[0.0] * d.n, em=[0.0] * d.n)
+    assert g.shape == (9,)
+    zeros = [np.zeros(9, dtype=np.float64) for _ in range(d.n)]
+    h = d.hessian_from_gradients(gp=zeros, gm=zeros)
+    assert h.shape == (9, 9)
+
+    # 1-D Python list forces must be accepted; misshapen 2-D forces must be rejected.
+    list_out = molsymm.symmetrize(numbers, positions, "C2v", forces=[0.0] * 9)
+    assert list_out.forces is not None and list_out.forces.shape == (3, 3)
+
+    z4 = [7, 1, 1, 1]
+    xyz4 = np.array(
+        [
+            [0.0, 0.0, 0.1],
+            [0.94, 0.0, -0.28],
+            [-0.47, 0.814, -0.28],
+            [-0.47, -0.814, -0.28],
+        ]
+    )
+    try:
+        molsymm.symmetrize(z4, xyz4, "C3v", forces=np.zeros((2, 6)))
+        raise AssertionError("expected error for misshapen (2, 6) forces on 4-atom molecule")
+    except (RuntimeError, TypeError, ValueError):
+        pass
+
+    # wyckoff_plans accepts numpy integer scalars and rejects bools.
+    assert len(molsymm.wyckoff_plans("Oh", int(np.int64(12)))) >= 2
+    assert len(molsymm.wyckoff_plans("Oh", np.int64(12))) >= 2  # type: ignore[arg-type]
+    try:
+        molsymm.wyckoff_plans("Oh", True)
+        raise AssertionError("expected TypeError for bool n_sites")
+    except TypeError:
+        pass
+
+    plan = molsymm.wyckoff_plan("Oh", ["1a", "6a"], [16, 9])
+    built = plan.assemble([[0.0, 0.0, 0.0], [0.0, 0.0, 1.56]])
+    assert built.point_group == "Oh" and len(built.atomic_numbers) == 7
+
+    # Nested Python lists and non-contiguous slices across all ArrayLike inputs.
+    pos_list = [[0.0, 0.0, 0.1173], [0.0, 0.7572, -0.4692], [0.0, -0.7572, -0.4692]]
+    a_list = molsymm.analyze([8, 1, 1], pos_list)
+    assert a_list.point_group == "C2v"
+    s_list = molsymm.symmetrize(
+        [8, 1, 1],
+        pos_list,
+        "C2v",
+        forces=[[0.0, 0.0, 0.0]] * 3,
+        hessian=[[0.0] * 9 for _ in range(9)],
+    )
+    assert s_list.forces is not None and s_list.forces.shape == (3, 3)
+    assert s_list.hessian is not None and s_list.hessian.shape == (9, 9)
+    frag_list = a_list.fragmentation()
+    rebuilt_list = frag_list.reconstruct([pos_list[r] for r in frag_list.representatives])
+    assert rebuilt_list.shape == (3, 3)
+    asm_list = a_list.subgroup_assembly("Cs")
+    assembled_list = asm_list.assemble([[pos_list[i] for i in piece] for piece in asm_list.pieces])
+    assert assembled_list.shape == (3, 3)
+    au_pos: list[list[float]] = [[0, 0, 0], [0, 0, 1.56]]
+    au_built = molsymm.assemble_from_au("Oh", [16, 9], au_pos, site_labels=["1a", "6a"])
+    assert au_built.point_group == "Oh"
+    h_list = d.hessian_from_gradients(
+        gp=[[0.0] * 9 for _ in range(d.n)],
+        gm=[[0.0] * 9 for _ in range(d.n)],
+    )
+    assert h_list.shape == (9, 9)
+    padded = np.zeros((6, 3), dtype=np.float64)
+    padded[::2] = positions
+    assert molsymm.analyze([8, 1, 1], padded[::2]).point_group == "C2v"
 
 
 def _ops_permute(a: molsymm.Analysis, tol: float) -> bool:
@@ -389,5 +473,6 @@ if __name__ == "__main__":
     test_symmetrize_water()
     test_symmetrize_benzene_subgroup()
     test_symmetrize_co2()
+    test_regressions_and_kwargs()
     test_manifest_smoke()
     print("python tests ok")

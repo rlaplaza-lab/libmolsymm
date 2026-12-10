@@ -8,15 +8,14 @@ program test_fortran
   real(c_double) :: xyz(3,3), primary, max_rmsd, got_rmsd
   type(c_ptr) :: handle, dhandle
   character(len=32) :: name
-  character(len=256) :: data_dir, manifest, xyz_path, rel, pg, source
+  character(len=512) :: data_dir, manifest, xyz_path, rel
+  character(len=256) :: pg, source
   character(len=512) :: line
   type(ms_zatom) :: zatoms(3)
   real(c_double) :: ang
   integer :: u, nat
   integer(c_int), allocatable :: z_all(:)
   real(c_double), allocatable :: xyz_all(:,:)
-  character(len=8) :: sym
-  real(c_double) :: xx, yy, zz
 
   nfail = 0
 
@@ -39,17 +38,71 @@ program test_fortran
     nfail = nfail + 1
   end if
 
+  block
+    character(len=2) :: short_name
+    real(c_double) :: sym_xyz(3,3), sym_rmsd, f_in(3,3), f_out(3,3), h_in(9,9), h_out(9,9)
+    integer :: k
+    call ms_point_group_name(handle, short_name, status)
+    if (status == 0) then
+      print *, "expected short string buffer to return error"
+      nfail = nfail + 1
+    end if
+    call ms_symmetrize(handle, sym_xyz, sym_rmsd, status)
+    if (status /= 0 .or. sym_rmsd > 1.0d-6) then
+      print *, "ms_symmetrize failed"
+      nfail = nfail + 1
+    end if
+    f_in = 0.0d0
+    f_in(1, 2) = 0.05d0
+    h_in = 0.0d0
+    do k = 1, 9
+      h_in(k, k) = 1.0d0
+    end do
+    call ms_symmetrize_data(z, xyz, "C2v", sym_xyz, sym_rmsd, status, &
+                            forces=f_in, hessian=h_in, forces_out=f_out, hessian_out=h_out)
+    if (status /= 0 .or. abs(f_out(1, 2) + f_out(1, 3)) > 1.0d-10) then
+      print *, "ms_symmetrize_data failed"
+      nfail = nfail + 1
+    end if
+  end block
+
   call ms_unique_displacements(handle, 1.0d-3, dhandle, status)
   call ms_n_displacements(dhandle, nd, status)
   print *, "n displacements ", nd
   if (nd /= 6) nfail = nfail + 1
 
+  block
+    integer(c_int) :: idisp
+    real(c_double) :: disp_p(3,3), disp_m(3,3), disp_short(3,2)
+    real(c_double) :: gp_zero(54), gm_zero(54), hess_rec(81)
+    call ms_displacement_geometry(dhandle, 1_c_int, 1_c_int, disp_short, status)
+    if (status == 0) nfail = nfail + 1
+    call ms_displacement_geometry(dhandle, 0_c_int, 1_c_int, disp_p, status)
+    if (status == 0) nfail = nfail + 1
+    call ms_displacement_geometry(dhandle, nd + 1_c_int, 1_c_int, disp_p, status)
+    if (status == 0) nfail = nfail + 1
+    do idisp = 1_c_int, nd
+      call ms_displacement_geometry(dhandle, idisp, 1_c_int, disp_p, status)
+      if (status /= 0) nfail = nfail + 1
+      call ms_displacement_geometry(dhandle, idisp, 0_c_int, disp_m, status)
+      if (status /= 0) nfail = nfail + 1
+    end do
+    gp_zero = 0.0d0
+    gm_zero = 0.0d0
+    call ms_hessian_from_gradients(dhandle, gp_zero, gm_zero, hess_rec, status)
+    if (status /= 0 .or. maxval(abs(hess_rec)) > 1.0d-10) then
+      print *, "ms_hessian_from_gradients failed"
+      nfail = nfail + 1
+    end if
+  end block
+
   call ms_release_displacements(dhandle)
 
   block
     type(c_ptr) :: fhandle, ahandle
-    integer(c_int) :: nrep, npieces, atom0
-    real(c_double) :: rep_xyz(3,2), xyz_out(3,3)
+    integer(c_int) :: nrep, npieces, atom0, ncopies, copy_atoms(2), piece_atoms(2)
+    integer(c_signed_char) :: fmask(3)
+    real(c_double) :: rep_xyz(3,2), xyz_out(3,3), xyz_short(3,2)
     call ms_fragmentation(handle, fhandle, status)
     if (status /= 0) then
       print *, "fragmentation failed: ", ms_last_error()
@@ -62,6 +115,15 @@ program test_fortran
         print *, "representative atom 1-based index expected 1, got ", atom0
         nfail = nfail + 1
       end if
+      call ms_n_copies(fhandle, ncopies, status)
+      if (status /= 0 .or. ncopies < 1_c_int) nfail = nfail + 1
+      copy_atoms = 0_c_int
+      call ms_copy_atoms(fhandle, 1_c_int, copy_atoms, status)
+      if (status /= 0 .or. copy_atoms(1) < 1_c_int .or. copy_atoms(1) > 3_c_int) then
+        nfail = nfail + 1
+      end if
+      call ms_fragment_mask(fhandle, fmask, status)
+      if (status /= 0 .or. sum(int(fmask)) /= int(nrep)) nfail = nfail + 1
       rep_xyz = xyz(:, 1:2)
       call ms_reconstruct(fhandle, rep_xyz, xyz_out, status)
       if (status /= 0 .or. maxval(abs(xyz_out - xyz)) > 1.0d-6) nfail = nfail + 1
@@ -74,6 +136,11 @@ program test_fortran
     else
       call ms_assembly_n_pieces(ahandle, npieces, status)
       if (npieces /= 1) nfail = nfail + 1
+      piece_atoms = 0_c_int
+      call ms_assembly_piece_atoms(ahandle, 1_c_int, piece_atoms, status)
+      if (status /= 0 .or. piece_atoms(1) /= 1_c_int) nfail = nfail + 1
+      call ms_assemble(ahandle, xyz(:, 1:2), xyz_short, status)
+      if (status == 0) nfail = nfail + 1
       call ms_assemble(ahandle, xyz(:, 1:2), xyz_out, status)
       if (status /= 0 .or. maxval(abs(xyz_out - xyz)) > 1.0d-6) nfail = nfail + 1
       call ms_release_assembly(ahandle)
@@ -150,6 +217,18 @@ program test_fortran
   print *, "z-matrix point group ", trim(name)
   if (trim(name) /= "C2v") nfail = nfail + 1
   call ms_release(handle)
+
+  block
+    real(c_double) :: zmat_xyz(3,3)
+    call ms_zmatrix_to_xyz(zatoms, zmat_xyz, status)
+    if (status /= 0) then
+      print *, "ms_zmatrix_to_xyz failed"
+      nfail = nfail + 1
+    else if (abs(norm2(zmat_xyz(:,2) - zmat_xyz(:,1)) - 0.957d0) > 1.0d-6) then
+      print *, "ms_zmatrix_to_xyz bond length mismatch"
+      nfail = nfail + 1
+    end if
+  end block
 
   ! --- smoke manifest ---
   call get_environment_variable("MOLSYMM_TEST_DATA_DIR", data_dir, status=ios)
@@ -237,6 +316,8 @@ contains
     integer, intent(out) :: nat, ios
     integer :: uu, k
     character(len=256) :: buf
+    character(len=8) :: sym
+    real(c_double) :: xx, yy, zz
     open(newunit=uu, file=trim(path), status="old", action="read", iostat=ios)
     if (ios /= 0) return
     read(uu, *, iostat=ios) nat

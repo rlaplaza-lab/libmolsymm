@@ -74,6 +74,7 @@ int molsymm_unique_displacements(const molsymm_analysis* a,
                                  molsymm_displacements** out);
 void molsymm_free_displacements(molsymm_displacements* d);
 int molsymm_n_displacements(const molsymm_displacements* d, int* out);
+int molsymm_displacement_n_atoms(const molsymm_displacements* d, int* out);
 int molsymm_displacement_atom(const molsymm_displacements* d, int index, int* atom);
 int molsymm_displacement_direction(const molsymm_displacements* d, int index, double* xyz);
 int molsymm_displacement_preserved(const molsymm_displacements* d,
@@ -110,6 +111,7 @@ int molsymm_subgroup_assembly(const molsymm_analysis* a,
                               molsymm_assembly** out);
 void molsymm_free_assembly(molsymm_assembly* asm_);
 int molsymm_assembly_n_pieces(const molsymm_assembly* asm_, int* out);
+int molsymm_assembly_n_atoms(const molsymm_assembly* asm_, int* out);
 int molsymm_assembly_piece_n_atoms(const molsymm_assembly* asm_, int piece, int* out);
 int molsymm_assembly_piece_atoms(const molsymm_assembly* asm_, int piece, int* atoms_out);
 int molsymm_assembly_n_free_axes(const molsymm_assembly* asm_, int site, int* out);

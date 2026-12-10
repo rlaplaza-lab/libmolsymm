@@ -100,7 +100,7 @@ bool matrices_permute(const Molecule& mol, const std::vector<Mat3>& g, double to
   return true;
 }
 
-using Bits = std::array<std::uint64_t, 2>;
+using Bits = std::array<std::uint64_t, 4>;
 
 std::set<Bits> enumerate_subgroups(const std::vector<Mat3>& g) {
   const int h = static_cast<int>(g.size());
@@ -127,14 +127,22 @@ std::set<Bits> enumerate_subgroups(const std::vector<Mat3>& g) {
     for (std::size_t q = 0; q < elems.size(); ++q) {
       for (int s : gens) {
         const int k = mul[static_cast<std::size_t>(elems[q])][static_cast<std::size_t>(s)];
+        if (k < 0) {
+          fail("unclosed multiplication table");
+          return Bits{};
+        }
         if (!in[static_cast<std::size_t>(k)]) {
           in[static_cast<std::size_t>(k)] = 1;
           elems.push_back(k);
         }
       }
     }
-    Bits b{0, 0};
+    Bits b{0, 0, 0, 0};
     for (int e : elems) {
+      if (static_cast<std::size_t>(e / 64) >= b.size()) {
+        fail("group order exceeds Bits capacity");
+        return Bits{};
+      }
       b[static_cast<std::size_t>(e / 64)] |= (std::uint64_t{1} << static_cast<unsigned>(e % 64));
     }
     return b;
@@ -171,7 +179,7 @@ std::vector<Parent> parents() {
   p.push_back({"C1", {}});
   p.push_back({"Cs", {sh}});
   p.push_back({"Ci", {inv}});
-  for (int n = 2; n <= 8; ++n) {
+  for (int n = 2; n <= 9; ++n) {
     const std::string s = std::to_string(n);
     const Mat3 cn = rot(z, 2.0 * kPi / n);
     const Mat3 s2n = sh * rot(z, kPi / n);

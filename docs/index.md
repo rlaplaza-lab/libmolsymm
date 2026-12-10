@@ -24,7 +24,8 @@ cmake --build build -j && ctest --test-dir build --output-on-failure
 ```
 
 The PyPI package is `libmolsymm`; the Python import name is `molsymm`.
-The CMake / pkg-config package name is `molsymm`.
+The CMake package name is `Molsymm` (lowercase `molsymm` is also accepted); the
+`pkg-config` package name is `molsymm`.
 
 ## Conventions
 
@@ -33,16 +34,18 @@ The CMake / pkg-config package name is `molsymm`.
 | Coordinates | Ångströms |
 | Z-matrix angles | Radians |
 | Z-matrix indices | 1-based; `0` means unused |
-| Fortran atom indices | 1-based (representatives, copies, pieces) |
-| Python positions | Prefer `(n, 3)`; `(3, n)` is also accepted |
+| Fortran atom / displacement / Wyckoff indices | 1-based (representatives, copies, pieces, displacements, sites, plans) |
+| Python positions | Prefer `(n, 3)`; `(3, n)` is also accepted when `n != 3` (`(3, 3)` is always `(n=3, 3)`) |
 | C `xyz` | Flat length `3*n` (`x0,y0,z0,…`) |
 | Fortran `xyz` | Shape `(3, n)` |
 | Primary tolerance | Default `1e-3` Å (geometry / equivalence) |
 | Character tables | Real Mulliken form; cyclic/`Sn`/`Cnh` (folded base) and `T`/`Th` fold complex-conjugate `E` pairs into one 2D row, so `Σ dim²` ≠ group order there |
 
 Analysis places the molecule in a Cotton / principal-axis frame with the
-center of mass at the origin. Displacement and reconstruct outputs are
-returned in the **original input frame**.
+center of mass at the origin (`Analysis::symmetrize()` in C++ updates
+`Analysis::molecule` in that frame; map back via `frame_to_input`). One-shot
+`symmetrize`, C/Python/Fortran `symmetrize`, displacement, and reconstruct
+outputs are returned in the **original input frame**.
 
 ## Errors
 

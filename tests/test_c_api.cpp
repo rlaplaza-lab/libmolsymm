@@ -145,7 +145,11 @@ void test_c_api_water() {
   expect(molsymm_subgroup_name(a, 0, buf, static_cast<int>(sizeof(buf))) == 0, "subgroup_name");
   expect(molsymm_subgroup_name(a, 99, buf, static_cast<int>(sizeof(buf))) == -1,
          "subgroup_name OOR");
-  expect(molsymm_symmetrize(a, &rmsd, mat9) == 0, "symmetrize");
+  expect(molsymm_point_group(a, buf, 2) == -1, "point_group small buffer fails");
+  double sym_xyz[9] = {};
+  expect(molsymm_symmetrize(a, &rmsd, sym_xyz) == 0, "symmetrize");
+  expect(std::abs(sym_xyz[0]) < 1e-8 && std::abs(sym_xyz[4] + sym_xyz[7]) < 1e-8,
+         "symmetrize coordinates");
   expect(molsymm_symmetrize(a, nullptr, nullptr) == 0, "symmetrize optional outs");
 
   molsymm_displacements* d = nullptr;
@@ -165,6 +169,10 @@ void test_c_api_water() {
                buf[0] != '\0',
            "displacement_preserved");
     expect(molsymm_displacement_geometry(d, 0, 1, geom) == 0, "displacement_geometry plus");
+    int disp_nat = 0;
+    expect(molsymm_displacement_n_atoms(d, &disp_nat) == 0 && disp_nat == 3,
+           "displacement_n_atoms");
+    expect(molsymm_displacement_n_atoms(nullptr, &disp_nat) == -1, "displacement_n_atoms null");
     expect(molsymm_displacement_geometry(d, 0, 0, geom) == 0, "displacement_geometry minus");
     expect(molsymm_displacement_atom(d, 99, &atom) == -1, "displacement_atom OOR");
     expect(molsymm_displacement_direction(d, 99, dir) == -1, "displacement_direction OOR");
@@ -234,6 +242,9 @@ void test_c_api_water() {
         kWaterXyz[0], kWaterXyz[1], kWaterXyz[2], kWaterXyz[3], kWaterXyz[4], kWaterXyz[5]};
     double xyz_out[9] = {};
     expect(molsymm_assembly_n_pieces(asm_, &npieces) == 0 && npieces == 1, "assembly_n_pieces");
+    int asm_nat = 0;
+    expect(molsymm_assembly_n_atoms(asm_, &asm_nat) == 0 && asm_nat == 3, "assembly_n_atoms");
+    expect(molsymm_assembly_n_atoms(nullptr, &asm_nat) == -1, "assembly_n_atoms null");
     expect(molsymm_assembly_piece_n_atoms(asm_, 0, &piece_n) == 0 && piece_n == 2,
            "assembly_piece_n_atoms");
     expect(molsymm_assembly_piece_n_atoms(asm_, 99, &piece_n) == -1, "assembly_piece_n_atoms OOR");
@@ -327,8 +338,24 @@ void test_c_api_wyckoff() {
     molsymm_free_wyckoff_table(table);
     table = nullptr;
   }
-  expect(molsymm_wyckoff_positions("Cinfv", &table) == -1 && table == nullptr,
-         "wyckoff_positions infinite");
+  auto* dirty = reinterpret_cast<molsymm_wyckoff_table*>(0x1);
+  expect(molsymm_wyckoff_positions("Cinfv", &dirty) == -1 && dirty == nullptr,
+         "wyckoff_positions infinite nulls out");
+
+  const int sf6_z[7] = {16, 9, 9, 9, 9, 9, 9};
+  molsymm_wyckoff_plans* comp_plans = nullptr;
+  expect(molsymm_wyckoff_plans_composition("Oh", sf6_z, 7, &comp_plans) == 0 && comp_plans,
+         "wyckoff_plans_composition SF6");
+  if (comp_plans) {
+    int np = 0;
+    int oz = -1;
+    expect(molsymm_wyckoff_n_plans(comp_plans, &np) == 0 && np == 1, "composition 1 plan");
+    expect(molsymm_wyckoff_plan_orbit_z(comp_plans, 0, 0, &oz) == 0 && (oz == 16 || oz == 9),
+           "wyckoff_plan_orbit_z");
+    expect(molsymm_wyckoff_plan_orbit_z(comp_plans, 99, 0, &oz) == -1, "orbit_z plan OOR");
+    expect(molsymm_wyckoff_plan_orbit_z(comp_plans, 0, 99, &oz) == -1, "orbit_z orbit OOR");
+    molsymm_free_wyckoff_plans(comp_plans);
+  }
 
   molsymm_wyckoff_plans* plans = nullptr;
   expect(molsymm_wyckoff_plans_nsites("Oh", 12, &plans) == 0 && plans, "wyckoff_plans_nsites");

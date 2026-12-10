@@ -15,6 +15,9 @@ __pycache__/
 compile_commands.json
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+coverage-html/
+coverage-summary.json
 site/
 wheelhouse/
 timer.dat

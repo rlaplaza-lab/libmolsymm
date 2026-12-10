@@ -76,8 +76,8 @@ jobs:
       - name: ruff
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          ruff check tests .github/scripts
-          ruff format --check tests .github/scripts
+          ruff check python tests .github/scripts
+          ruff format --check python tests .github/scripts
 
       - name: mypy
         run: |
@@ -262,6 +262,7 @@ jobs:
           git add .github/badges/coverage.svg
           git diff --staged --quiet && exit 0
           git commit -m "chore: update coverage badge [skip ci]"
+          git pull --rebase origin main
           git push
 
   ci:

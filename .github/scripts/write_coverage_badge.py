@@ -61,7 +61,8 @@ def main() -> int:
     args = parser.parse_args()
 
     data = json.loads(args.summary_json.read_text(encoding="utf-8"))
-    percent = float(data["line_percent"])
+    raw_percent = data.get("line_percent")
+    percent = float(raw_percent) if raw_percent is not None else 0.0
     message = f"{percent:.1f}%"
 
     args.badge_svg.parent.mkdir(parents=True, exist_ok=True)

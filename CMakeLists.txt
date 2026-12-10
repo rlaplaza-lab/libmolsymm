@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(molsymm VERSION 3.0.0 LANGUAGES CXX)
+project(molsymm VERSION 3.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -101,35 +101,69 @@ molsymm_set_warnings(molsymm)
 
 if(NOT DEFINED SKBUILD)
   include(GNUInstallDirs)
-  install(TARGETS molsymm
-    EXPORT MolsymmTargets
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
-  )
   install(DIRECTORY include/molsymm DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-  install(EXPORT MolsymmTargets
-    FILE MolsymmTargets.cmake
-    NAMESPACE molsymm::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Molsymm
-  )
 
-  include(CMakePackageConfigHelpers)
-  write_basic_package_version_file(
-    "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfigVersion.cmake"
-    VERSION ${PROJECT_VERSION}
-    COMPATIBILITY SameMajorVersion
-  )
-  configure_file(
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MolsymmConfig.cmake.in"
-    "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfig.cmake"
-    @ONLY
-  )
-  install(FILES
-    "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfigVersion.cmake"
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Molsymm
-  )
+  if(Eigen3_FOUND)
+    install(TARGETS molsymm
+      EXPORT MolsymmTargets
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+    install(EXPORT MolsymmTargets
+      FILE MolsymmTargets.cmake
+      NAMESPACE molsymm::
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Molsymm
+    )
+
+    include(CMakePackageConfigHelpers)
+    write_basic_package_version_file(
+      "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfigVersion.cmake"
+      VERSION ${PROJECT_VERSION}
+      COMPATIBILITY SameMajorVersion
+    )
+    configure_package_config_file(
+      "${CMAKE_CURRENT_SOURCE_DIR}/cmake/MolsymmConfig.cmake.in"
+      "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfig.cmake"
+      INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Molsymm"
+    )
+    install(FILES
+      "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfig.cmake"
+      "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfigVersion.cmake"
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Molsymm
+    )
+
+    # Also support lowercase find_package(molsymm) on case-sensitive platforms.
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/molsymm-config.cmake"
+      "include(\"\${CMAKE_CURRENT_LIST_DIR}/../Molsymm/MolsymmConfig.cmake\")\n"
+    )
+    install(FILES
+      "${CMAKE_CURRENT_BINARY_DIR}/molsymm-config.cmake"
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/molsymm
+    )
+    install(FILES
+      "${CMAKE_CURRENT_BINARY_DIR}/MolsymmConfigVersion.cmake"
+      DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/molsymm
+      RENAME molsymm-config-version.cmake
+    )
+  else()
+    install(TARGETS molsymm
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+  endif()
+
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+    set(MOLSYMM_PC_LIBDIR "${CMAKE_INSTALL_LIBDIR}")
+  else()
+    set(MOLSYMM_PC_LIBDIR "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+  endif()
+  if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+    set(MOLSYMM_PC_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+  else()
+    set(MOLSYMM_PC_INCLUDEDIR "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+  endif()
 
   configure_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/molsymm.pc.in"
@@ -192,6 +226,7 @@ if(MOLSYMM_BUILD_PYTHON)
   endif()
   nanobind_add_module(molsymm_py python/molsymm.cpp)
   target_link_libraries(molsymm_py PRIVATE molsymm)
+  target_compile_definitions(molsymm_py PRIVATE MOLSYMM_VERSION="${PROJECT_VERSION}")
   set_target_properties(molsymm_py PROPERTIES OUTPUT_NAME molsymm)
   # Nanobind is third-party: system includes keep clang-tidy/-Werror out of its headers.
   if(DEFINED nanobind_SOURCE_DIR)
@@ -204,20 +239,33 @@ if(MOLSYMM_BUILD_PYTHON)
   endif()
   # Nanobind headers trip -Wshadow/-Wpedantic; keep first-party warning set on C++ targets only.
   if(MOLSYMM_BUILD_TESTS)
-    # Some interpreters (e.g. conda) ship an older libstdc++ via RPATH that cannot
-    # load a library built with the system g++. Preload the compiler's libstdc++.
-    execute_process(
-      COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.so.6
-      OUTPUT_VARIABLE _molsymm_libstdcxx
-      OUTPUT_STRIP_TRAILING_WHITESPACE
-    )
-    get_filename_component(_molsymm_libstdcxx_real "${_molsymm_libstdcxx}" REALPATH)
     set(_molsymm_py_env
-      "PYTHONPATH=$<TARGET_FILE_DIR:molsymm_py>;MOLSYMM_TEST_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data;LD_PRELOAD=${_molsymm_libstdcxx_real}"
+      "PYTHONPATH=$<TARGET_FILE_DIR:molsymm_py>;MOLSYMM_EXPECTED_MODULE_DIR=$<TARGET_FILE_DIR:molsymm_py>;MOLSYMM_TEST_DATA_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+    )
+    # Some Linux interpreters (e.g. conda) ship an older libstdc++ via RPATH that cannot
+    # load a library built with the system g++. Preload the compiler's libstdc++ when safe.
+    if(UNIX AND NOT APPLE AND NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize")
+      execute_process(
+        COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.so.6
+        OUTPUT_VARIABLE _molsymm_libstdcxx
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+      )
+      get_filename_component(_molsymm_libstdcxx_real "${_molsymm_libstdcxx}" REALPATH)
+      if(EXISTS "${_molsymm_libstdcxx_real}" AND NOT IS_DIRECTORY "${_molsymm_libstdcxx_real}")
+        list(APPEND _molsymm_py_env "LD_PRELOAD=${_molsymm_libstdcxx_real}")
+      endif()
+    endif()
+    string(CONCAT _molsymm_py_runner
+      "import os, pathlib, runpy, sys; "
+      "d = pathlib.Path(os.environ['MOLSYMM_EXPECTED_MODULE_DIR']).resolve(); "
+      "sys.meta_path[:] = [f for f in sys.meta_path if 'molsymm' not in type(f).__module__]; "
+      "import molsymm; "
+      "assert pathlib.Path(molsymm.__file__).resolve().parent == d, molsymm.__file__; "
+      "runpy.run_path(sys.argv[1], run_name='__main__')"
     )
     add_test(
       NAME molsymm_python_test
-      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python.py
+      COMMAND ${Python_EXECUTABLE} -c "${_molsymm_py_runner}" ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python.py
     )
     set_tests_properties(molsymm_python_test PROPERTIES
       ENVIRONMENT "${_molsymm_py_env}"
@@ -225,7 +273,7 @@ if(MOLSYMM_BUILD_PYTHON)
     )
     add_test(
       NAME molsymm_python_types_test
-      COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_types.py
+      COMMAND ${Python_EXECUTABLE} -c "${_molsymm_py_runner}" ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_python_types.py
     )
     set_tests_properties(molsymm_python_types_test PROPERTIES
       ENVIRONMENT "${_molsymm_py_env}"
@@ -233,7 +281,7 @@ if(MOLSYMM_BUILD_PYTHON)
     )
   endif()
   if(DEFINED SKBUILD)
-    install(TARGETS molsymm_py LIBRARY DESTINATION . RUNTIME DESTINATION . ARCHIVE DESTINATION .)
+    install(TARGETS molsymm_py LIBRARY DESTINATION . RUNTIME DESTINATION .)
     install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/python/molsymm.pyi DESTINATION .)
   endif()
 endif()

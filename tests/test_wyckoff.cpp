@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -100,6 +101,33 @@ void test_oh_plans() {
   expect(has_12a, "Oh n=12 includes {12a}");
   expect(has_6a6a, "Oh n=12 includes {6a,6a}");
   expect(molsymm::wyckoff_plans("Oh", 5).empty(), "Oh n=5 no plan");
+  expect(molsymm::wyckoff_plans("Oh", 0).empty(), "Oh n=0 empty");
+  expect(molsymm::wyckoff_plans("Oh", std::vector<int>{}).empty(), "Oh empty composition");
+
+  if (!sf6.empty()) {
+    std::vector<molsymm::Vec3> sf6_pos;
+    for (const auto& o : sf6[0].orbits) {
+      sf6_pos.push_back(o.label == "1a" ? molsymm::Vec3::Zero() : molsymm::Vec3(0, 0, 1.56));
+    }
+    auto assembled = sf6[0].assemble(sf6_pos);
+    expect(assembled.point_group == "Oh" && assembled.molecule.size() == 7,
+           "WyckoffPlan::assemble SF6");
+  }
+
+  auto explicit_plan = molsymm::wyckoff_plan("Oh", {"1a", "6a"}, {16, 9});
+  expect(explicit_plan.order == 48 && explicit_plan.orbits.size() == 2, "wyckoff_plan explicit");
+  auto no_z_plan = molsymm::wyckoff_plan("Oh", {"6a"});
+  expect(no_z_plan.orbits.size() == 1 && no_z_plan.orbits[0].atomic_number == 0,
+         "wyckoff_plan default atomic_numbers");
+  auto built_no_z = no_z_plan.assemble({molsymm::Vec3(0, 0, 1.5)});
+  expect(built_no_z.molecule.size() == 6, "wyckoff_plan default Z assemble");
+
+  auto d9d_plan = molsymm::wyckoff_plan("D9d", {"36a"}, {6});
+  auto d9d_a = d9d_plan.assemble({molsymm::Vec3(1.1, 0.3, 0.5)});
+  expect(
+      std::find(d9d_a.subgroups.begin(), d9d_a.subgroups.end(), "D3d") != d9d_a.subgroups.end() &&
+          std::find(d9d_a.subgroups.begin(), d9d_a.subgroups.end(), "S6") != d9d_a.subgroups.end(),
+      "D9d lists D3d and S6");
 }
 
 void test_d2h_axes() {
@@ -258,6 +286,38 @@ void test_errors() {
     threw = true;
   }
   expect(threw, "coincident orbits throw");
+
+  auto expect_wyckoff_throws = [](auto&& fn, const char* tag) {
+    bool ok = false;
+    try {
+      fn();
+    } catch (const molsymm::Error&) {
+      ok = true;
+    }
+    expect(ok, tag);
+  };
+  expect_wyckoff_throws([] { (void)molsymm::wyckoff_plans("Oh", -1); }, "negative n_sites throws");
+  expect_wyckoff_throws([] { (void)molsymm::wyckoff_plan("Oh", {"1a", "1a"}); },
+                        "duplicate origin site throws");
+  expect_wyckoff_throws([] { (void)molsymm::wyckoff_plan("Oh", {"99z"}); },
+                        "unknown site label throws");
+  expect_wyckoff_throws([] { (void)molsymm::wyckoff_plan("Oh", {"1a", "6a"}, {16}); },
+                        "atomic_numbers size mismatch throws");
+  expect_wyckoff_throws(
+      [] { (void)molsymm::assemble_from_au("Oh", {16}, {molsymm::Vec3(0, 0, 0.5)}, {"1a"}); },
+      "non-zero origin site position throws");
+  expect_wyckoff_throws(
+      [] {
+        const auto p = molsymm::wyckoff_plan("Oh", {});
+        (void)p.assemble({});
+      },
+      "empty plan assemble throws");
+  expect_wyckoff_throws(
+      [] {
+        (void)molsymm::assemble_from_au(
+            "Oh", {9}, {molsymm::Vec3(0, 0, std::numeric_limits<double>::quiet_NaN())}, {"6a"});
+      },
+      "NaN position assemble throws");
 }
 
 } // namespace

@@ -1,8 +1,10 @@
 #include "internal.hpp"
 
+#include "molsymm/analysis.hpp"
 #include "molsymm/error.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <utility>
 
@@ -10,28 +12,74 @@ namespace molsymm::detail {
 
 int find_image(
     const std::vector<Atom>& atoms, const ElementIndex& by_z, int from, const Mat3& R, double tol) {
-  const Vec3 target = R * atoms[static_cast<std::size_t>(from)].position;
-  const int z = atoms[static_cast<std::size_t>(from)].atomic_number;
-  if (z < 0 || static_cast<std::size_t>(z) >= by_z.size()) {
+  if (tol < 0.0 || from < 0 || static_cast<std::size_t>(from) >= atoms.size() ||
+      static_cast<std::size_t>(from) >= by_z.atom_bucket.size()) {
     return -1;
   }
+  const Vec3& p = atoms[static_cast<std::size_t>(from)].position;
+  const double px = p.x();
+  const double py = p.y();
+  const double pz = p.z();
+  const std::array<double, 3> target{{
+      R(0, 0) * px + R(0, 1) * py + R(0, 2) * pz,
+      R(1, 0) * px + R(1, 1) * py + R(1, 2) * pz,
+      R(2, 0) * px + R(2, 1) * py + R(2, 2) * pz,
+  }};
+  const auto b = static_cast<std::size_t>(by_z.atom_bucket[static_cast<std::size_t>(from)]);
+  const auto start = static_cast<std::size_t>(by_z.offsets[b]);
+  const auto end = static_cast<std::size_t>(by_z.offsets[b + 1]);
+  const double tc = target[static_cast<std::size_t>(by_z.bucket_axis[b])];
+  const double pad = tol + 1e-12 * (1.0 + std::abs(tc));
+
+  auto it = std::lower_bound(by_z.sorted_coord.begin() + static_cast<std::ptrdiff_t>(start),
+                             by_z.sorted_coord.begin() + static_cast<std::ptrdiff_t>(end),
+                             tc - pad);
+  std::size_t k = static_cast<std::size_t>(it - by_z.sorted_coord.begin());
+  const double hi = tc + pad;
+  const double tol2 = tol * tol;
   int best = -1;
-  double best_d = tol + 1.0;
-  for (int j : by_z[static_cast<std::size_t>(z)]) {
-    const double d = (atoms[static_cast<std::size_t>(j)].position - target).norm();
-    if (d < best_d) {
-      best_d = d;
+  double best_d2 = tol2 + 1.0;
+  for (; k < end && by_z.sorted_coord[k] <= hi; ++k) {
+    const int j = by_z.members[k];
+    const Vec3& q = atoms[static_cast<std::size_t>(j)].position;
+    const double dx = q.x() - target[0];
+    const double dy = q.y() - target[1];
+    const double dz = q.z() - target[2];
+    const double d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 <= tol2 && d2 < best_d2) {
+      best_d2 = d2;
       best = j;
     }
   }
-  return best_d <= tol ? best : -1;
+  return best;
 }
 
 std::vector<int>
 permutation(const std::vector<Atom>& atoms, const ElementIndex& by_z, const Mat3& R, double tol) {
-  std::vector<int> image(atoms.size(), -1);
-  std::vector<char> taken(atoms.size(), 0);
-  for (int i = 0; i < static_cast<int>(atoms.size()); ++i) {
+  const int n = static_cast<int>(atoms.size());
+  if (n <= 0) {
+    return {};
+  }
+  const int j0 = find_image(atoms, by_z, 0, R, tol);
+  if (j0 < 0) {
+    return {};
+  }
+  int j_last = j0;
+  if (n > 1) {
+    j_last = find_image(atoms, by_z, n - 1, R, tol);
+    if (j_last < 0 || j_last == j0) {
+      return {};
+    }
+  }
+  std::vector<int> image(static_cast<std::size_t>(n), -1);
+  std::vector<char> taken(static_cast<std::size_t>(n), 0);
+  image[0] = j0;
+  taken[static_cast<std::size_t>(j0)] = 1;
+  if (n > 1) {
+    image[static_cast<std::size_t>(n - 1)] = j_last;
+    taken[static_cast<std::size_t>(j_last)] = 1;
+  }
+  for (int i = 1; i < n - 1; ++i) {
     const int j = find_image(atoms, by_z, i, R, tol);
     if (j < 0 || taken[static_cast<std::size_t>(j)]) {
       return {};
@@ -91,150 +139,7 @@ bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis)
   return true;
 }
 
-void close_group(std::vector<Operation>& ops,
-                 const std::vector<Atom>& atoms,
-                 double match_tol,
-                 double matrix_tol,
-                 int max_order) {
-  const ElementIndex by_z = build_element_index(atoms);
-
-  bool has_e = false;
-  for (const Operation& op : ops) {
-    if (op.kind == OperationKind::Identity) {
-      has_e = true;
-      break;
-    }
-  }
-  if (!has_e) {
-    Operation e;
-    e.kind = OperationKind::Identity;
-    e.matrix = Mat3::Identity();
-    e.image.resize(atoms.size());
-    for (int i = 0; i < static_cast<int>(atoms.size()); ++i) {
-      e.image[static_cast<std::size_t>(i)] = i;
-    }
-    ops.push_back(e);
-  }
-
-  for (Operation& op : ops) {
-    if (op.image.empty()) {
-      op.image = permutation(atoms, by_z, op.matrix, match_tol);
-    }
-  }
-
-  bool grew = true;
-  while (grew) {
-    grew = false;
-    const int n = static_cast<int>(ops.size());
-    if (n > max_order) {
-      throw Error("group order exceeded max_group_order");
-    }
-    for (int i = 0; i < n && !grew; ++i) {
-      for (int j = 0; j < n; ++j) {
-        Mat3 M = ops[static_cast<std::size_t>(i)].matrix * ops[static_cast<std::size_t>(j)].matrix;
-        bool found = false;
-        for (const Operation& op : ops) {
-          if (matrices_equal(op.matrix, M, matrix_tol)) {
-            found = true;
-            break;
-          }
-        }
-        if (found) {
-          continue;
-        }
-        std::vector<int> image = permutation(atoms, by_z, M, match_tol);
-        if (image.empty()) {
-          continue;
-        }
-        Operation neu;
-        neu.matrix = M;
-        neu.image = std::move(image);
-        const double det = M.determinant();
-        const double tr = M.trace();
-        if (matrices_equal(M, Mat3::Identity(), matrix_tol)) {
-          neu.kind = OperationKind::Identity;
-          neu.order = 1;
-        } else if (matrices_equal(M, -Mat3::Identity(), matrix_tol)) {
-          neu.kind = OperationKind::Inversion;
-          neu.order = 1;
-        } else if (std::abs(det - 1.0) < 1e-6) {
-          neu.kind = OperationKind::ProperRotation;
-          int ord = 0;
-          int pow = 0;
-          Vec3 ax = Vec3::UnitZ();
-          if (!classify_proper_rotation(M, ord, pow, ax)) {
-            continue;
-          }
-          if (ord <= 1) {
-            neu.kind = OperationKind::Identity;
-            neu.order = 1;
-          } else {
-            neu.order = ord;
-            neu.power = pow;
-            neu.axis = ax;
-          }
-        } else if (std::abs(det + 1.0) < 1e-6) {
-          // Improper: reflection if M^2 = I and trace = 1
-          if (matrices_equal(M * M, Mat3::Identity(), matrix_tol) && std::abs(tr - 1.0) < 1e-4) {
-            neu.kind = OperationKind::Reflection;
-            neu.order = 1;
-            Eigen::SelfAdjointEigenSolver<Mat3> es(0.5 * (M + M.transpose()));
-            neu.axis = Vec3::UnitZ();
-            for (int k = 0; k < 3; ++k) {
-              if (std::abs(es.eigenvalues()(k) + 1.0) < 1e-4) {
-                neu.axis = es.eigenvectors().col(k);
-                break;
-              }
-            }
-          } else {
-            neu.kind = OperationKind::ImproperRotation;
-            Vec3 ax(M(2, 1) - M(1, 2), M(0, 2) - M(2, 0), M(1, 0) - M(0, 1));
-            if (ax.norm() < 1e-8) {
-              Eigen::SelfAdjointEigenSolver<Mat3> es(0.5 * (M + M.transpose()));
-              for (int k = 0; k < 3; ++k) {
-                if (std::abs(es.eigenvalues()(k) + 1.0) < 0.5) {
-                  ax = es.eigenvectors().col(k);
-                  break;
-                }
-              }
-            }
-            if (ax.norm() > 1e-12) {
-              neu.axis = ax.normalized();
-            } else {
-              neu.axis = Vec3::UnitZ();
-            }
-            // Matrix order of S, then Schönflies power from the proper part σ·S.
-            neu.order = 2;
-            neu.power = 1;
-            Mat3 P = Mat3::Identity();
-            for (int ord = 1; ord <= 48; ++ord) {
-              P = M * P;
-              if (matrices_equal(P, Mat3::Identity(), matrix_tol)) {
-                neu.order = ord;
-                break;
-              }
-            }
-            Mat3 proper = reflection_matrix(neu.axis) * M;
-            int prop_ord = 0;
-            int prop_pow = 0;
-            Vec3 prop_ax = neu.axis;
-            if (classify_proper_rotation(proper, prop_ord, prop_pow, prop_ax) && prop_ord >= 2 &&
-                neu.order % prop_ord == 0) {
-              neu.power = prop_pow * (neu.order / prop_ord);
-            }
-          }
-        } else {
-          continue;
-        }
-        ops.push_back(neu);
-        grew = true;
-        break;
-      }
-    }
-  }
-}
-
-static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
+bool tag_operation_from_matrix(Operation& neu, double matrix_tol) {
   const Mat3& M = neu.matrix;
   const double det = M.determinant();
   const double tr = M.trace();
@@ -244,7 +149,7 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     neu.power = 0;
     neu.axis = Vec3::UnitZ();
     neu.plane = PlaneKind::None;
-    return;
+    return true;
   }
   if (matrices_equal(M, -Mat3::Identity(), matrix_tol)) {
     neu.kind = OperationKind::Inversion;
@@ -252,7 +157,7 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     neu.power = 0;
     neu.axis = Vec3::UnitZ();
     neu.plane = PlaneKind::None;
-    return;
+    return true;
   }
   if (std::abs(det - 1.0) < 1e-6) {
     neu.kind = OperationKind::ProperRotation;
@@ -260,20 +165,20 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     int pow = 0;
     Vec3 ax = Vec3::UnitZ();
     if (!classify_proper_rotation(M, ord, pow, ax)) {
-      neu.kind = OperationKind::Identity;
-      neu.order = 1;
-      return;
+      return false;
     }
     if (ord <= 1) {
       neu.kind = OperationKind::Identity;
       neu.order = 1;
+      neu.power = 0;
+      neu.axis = Vec3::UnitZ();
     } else {
       neu.order = ord;
       neu.power = pow;
       neu.axis = ax;
     }
     neu.plane = PlaneKind::None;
-    return;
+    return true;
   }
   if (std::abs(det + 1.0) < 1e-6) {
     if (matrices_equal(M * M, Mat3::Identity(), matrix_tol) && std::abs(tr - 1.0) < 1e-4) {
@@ -289,7 +194,7 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
         }
       }
       neu.plane = PlaneKind::None;
-      return;
+      return true;
     }
     neu.kind = OperationKind::ImproperRotation;
     Vec3 ax(M(2, 1) - M(1, 2), M(0, 2) - M(2, 0), M(1, 0) - M(0, 1));
@@ -310,14 +215,19 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     neu.order = 2;
     neu.power = 1;
     Mat3 P = Mat3::Identity();
+    bool found_ord = false;
     for (int ord = 1; ord <= 48; ++ord) {
       P = M * P;
       if (matrices_equal(P, Mat3::Identity(), matrix_tol)) {
         neu.order = ord;
+        found_ord = true;
         break;
       }
     }
-    Mat3 proper = reflection_matrix(neu.axis) * M;
+    if (!found_ord) {
+      return false;
+    }
+    const Mat3 proper = reflection_matrix(neu.axis) * M;
     int prop_ord = 0;
     int prop_pow = 0;
     Vec3 prop_ax = neu.axis;
@@ -326,86 +236,192 @@ static void tag_operation_from_matrix(Operation& neu, double matrix_tol) {
       neu.power = prop_pow * (neu.order / prop_ord);
     }
     neu.plane = PlaneKind::None;
-    return;
+    return true;
   }
-  neu.kind = OperationKind::Identity;
-  neu.order = 1;
+  return false;
 }
 
-void close_group_abstract(std::vector<Operation>& ops, double matrix_tol, int max_order) {
-  bool has_e = false;
-  for (const Operation& op : ops) {
-    if (op.kind == OperationKind::Identity ||
-        matrices_equal(op.matrix, Mat3::Identity(), matrix_tol)) {
-      has_e = true;
-      break;
+namespace {
+
+std::vector<int> compose_or_match(const std::vector<Atom>& atoms,
+                                  const ElementIndex& by_z,
+                                  std::span<const int> left_img,
+                                  std::span<const int> right_img,
+                                  const Mat3& M,
+                                  double tol) {
+  const std::size_t n = atoms.size();
+  if (left_img.size() == n && right_img.size() == n) {
+    const double tol2 = tol * tol;
+    std::vector<int> composed(n);
+    bool ok = true;
+    for (std::size_t a = 0; a < n; ++a) {
+      const int target = left_img[static_cast<std::size_t>(right_img[a])];
+      if (target < 0 || static_cast<std::size_t>(target) >= n ||
+          (M * atoms[a].position - atoms[static_cast<std::size_t>(target)].position).squaredNorm() >
+              tol2) {
+        ok = false;
+        break;
+      }
+      composed[a] = target;
+    }
+    if (ok) {
+      return composed;
     }
   }
+  return permutation(atoms, by_z, M, tol);
+}
+
+template <typename TryBuild>
+void close_frontier(std::vector<Operation>& ops,
+                    double matrix_tol,
+                    int max_order,
+                    TryBuild&& try_build) {
+  if (static_cast<int>(ops.size()) > max_order) {
+    throw Error("group order exceeded max_group_order");
+  }
+  std::size_t done = 0;
+  while (done < ops.size()) {
+    const std::size_t n = ops.size();
+    for (std::size_t i = 0; i < n; ++i) {
+      const std::size_t j_start = (i < done) ? done : 0;
+      for (std::size_t j = j_start; j < n; ++j) {
+        const Mat3 M = ops[i].matrix * ops[j].matrix;
+        const bool exists = std::any_of(ops.begin(), ops.end(), [&](const Operation& op) {
+          return matrices_equal(op.matrix, M, matrix_tol);
+        });
+        if (exists) {
+          continue;
+        }
+        Operation neu;
+        neu.matrix = M;
+        if (!try_build(ops[i], ops[j], neu)) {
+          continue;
+        }
+        if (static_cast<int>(ops.size()) + 1 > max_order) {
+          throw Error("group order exceeded max_group_order");
+        }
+        ops.push_back(std::move(neu));
+      }
+    }
+    done = n;
+  }
+}
+
+} // namespace
+
+void close_group(std::vector<Operation>& ops,
+                 const std::vector<Atom>& atoms,
+                 const ElementIndex& by_z,
+                 double match_tol,
+                 double matrix_tol,
+                 int max_order) {
+  const bool has_e = std::any_of(ops.begin(), ops.end(), [](const Operation& op) {
+    return op.kind == OperationKind::Identity;
+  });
   if (!has_e) {
     Operation e;
     e.kind = OperationKind::Identity;
     e.matrix = Mat3::Identity();
-    ops.push_back(e);
+    e.image.resize(atoms.size());
+    for (int i = 0; i < static_cast<int>(atoms.size()); ++i) {
+      e.image[static_cast<std::size_t>(i)] = i;
+    }
+    ops.push_back(std::move(e));
+  }
+
+  for (Operation& op : ops) {
+    if (op.image.empty() && !atoms.empty()) {
+      op.image = permutation(atoms, by_z, op.matrix, match_tol);
+    }
+  }
+  if (!atoms.empty()) {
+    ops.erase(std::remove_if(ops.begin(),
+                             ops.end(),
+                             [&](const Operation& op) { return op.image.size() != atoms.size(); }),
+              ops.end());
+  }
+
+  close_frontier(
+      ops, matrix_tol, max_order, [&](const Operation& lhs, const Operation& rhs, Operation& neu) {
+        if (!atoms.empty()) {
+          neu.image = compose_or_match(atoms, by_z, lhs.image, rhs.image, neu.matrix, match_tol);
+          if (neu.image.empty()) {
+            return false;
+          }
+        }
+        return tag_operation_from_matrix(neu, matrix_tol);
+      });
+}
+
+void close_group_abstract(std::vector<Operation>& ops, double matrix_tol, int max_order) {
+  const bool has_e = std::any_of(ops.begin(), ops.end(), [&](const Operation& op) {
+    return op.kind == OperationKind::Identity ||
+           matrices_equal(op.matrix, Mat3::Identity(), matrix_tol);
+  });
+  if (!has_e) {
+    Operation e;
+    e.kind = OperationKind::Identity;
+    e.matrix = Mat3::Identity();
+    ops.push_back(std::move(e));
   }
   for (Operation& op : ops) {
     if (op.kind == OperationKind::Identity &&
         matrices_equal(op.matrix, Mat3::Identity(), matrix_tol)) {
       continue;
     }
-    tag_operation_from_matrix(op, matrix_tol);
+    if (!tag_operation_from_matrix(op, matrix_tol)) {
+      throw Error("unrecognized symmetry operation matrix");
+    }
   }
 
-  bool grew = true;
-  while (grew) {
-    grew = false;
-    const int n = static_cast<int>(ops.size());
-    if (n > max_order) {
-      throw Error("group order exceeded max_group_order");
-    }
-    for (int i = 0; i < n && !grew; ++i) {
-      for (int j = 0; j < n; ++j) {
-        Mat3 M = ops[static_cast<std::size_t>(i)].matrix * ops[static_cast<std::size_t>(j)].matrix;
-        bool found = false;
-        for (const Operation& op : ops) {
-          if (matrices_equal(op.matrix, M, matrix_tol)) {
-            found = true;
-            break;
-          }
+  close_frontier(
+      ops, matrix_tol, max_order, [&](const Operation&, const Operation&, Operation& neu) {
+        if (!tag_operation_from_matrix(neu, matrix_tol)) {
+          throw Error("unrecognized symmetry operation matrix");
         }
-        if (found) {
-          continue;
-        }
-        Operation neu;
-        neu.matrix = M;
-        tag_operation_from_matrix(neu, matrix_tol);
-        ops.push_back(neu);
-        grew = true;
-        break;
-      }
-    }
-  }
+        return true;
+      });
 }
 
 void assign_conjugacy_classes(std::vector<Operation>& ops, double matrix_tol) {
   const int n = static_cast<int>(ops.size());
-  std::vector<int> cls(n, -1);
+  std::vector<int> cls(static_cast<std::size_t>(n), -1);
+  std::vector<double> traces(static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    traces[static_cast<std::size_t>(i)] = ops[static_cast<std::size_t>(i)].matrix.trace();
+  }
+  const double trace_tol = 3.0 * matrix_tol + 1e-6;
   int next = 0;
   for (int i = 0; i < n; ++i) {
-    if (cls[static_cast<std::size_t>(i)] >= 0) {
+    const auto ui = static_cast<std::size_t>(i);
+    if (cls[ui] >= 0) {
       continue;
     }
-    cls[static_cast<std::size_t>(i)] = next;
-    for (int g = 0; g < n; ++g) {
-      Mat3 conj = ops[static_cast<std::size_t>(g)].matrix *
-                  ops[static_cast<std::size_t>(i)].matrix *
-                  ops[static_cast<std::size_t>(g)].matrix.transpose();
-      // For orthogonal matrices, g^{-1} = g^T
-      for (int j = 0; j < n; ++j) {
-        if (cls[static_cast<std::size_t>(j)] >= 0) {
-          continue;
-        }
+    cls[ui] = next;
+    const OperationKind ki = ops[ui].kind;
+    if (ki == OperationKind::Identity || ki == OperationKind::Inversion) {
+      ++next;
+      continue;
+    }
+    const double tri = traces[ui];
+    std::vector<int> candidates;
+    for (int j = i + 1; j < n; ++j) {
+      const auto uj = static_cast<std::size_t>(j);
+      if (cls[uj] < 0 && ops[uj].kind == ki && std::abs(traces[uj] - tri) <= trace_tol) {
+        candidates.push_back(j);
+      }
+    }
+    for (int g = 0; g < n && !candidates.empty(); ++g) {
+      const Mat3& G = ops[static_cast<std::size_t>(g)].matrix;
+      const Mat3 conj = G * ops[ui].matrix * G.transpose();
+      for (std::size_t c = 0; c < candidates.size();) {
+        const int j = candidates[c];
         if (matrices_equal(ops[static_cast<std::size_t>(j)].matrix, conj, matrix_tol)) {
           cls[static_cast<std::size_t>(j)] = next;
+          candidates[c] = candidates.back();
+          candidates.pop_back();
+        } else {
+          ++c;
         }
       }
     }
@@ -417,29 +433,30 @@ void assign_conjugacy_classes(std::vector<Operation>& ops, double matrix_tol) {
 }
 
 std::vector<EquivalenceSet> orbits_from_operations(const std::vector<Operation>& ops, int n_atoms) {
+  if (n_atoms <= 0) {
+    return {};
+  }
   std::vector<int> label(static_cast<std::size_t>(n_atoms), -1);
+  std::vector<int> queue;
+  queue.reserve(static_cast<std::size_t>(n_atoms));
   int next = 0;
   for (int i = 0; i < n_atoms; ++i) {
     if (label[static_cast<std::size_t>(i)] >= 0) {
       continue;
     }
     label[static_cast<std::size_t>(i)] = next;
-    bool grew = true;
-    while (grew) {
-      grew = false;
-      for (int a = 0; a < n_atoms; ++a) {
-        if (label[static_cast<std::size_t>(a)] != next) {
+    queue.clear();
+    queue.push_back(i);
+    for (std::size_t head = 0; head < queue.size(); ++head) {
+      const int a = queue[head];
+      for (const Operation& op : ops) {
+        if (static_cast<int>(op.image.size()) != n_atoms) {
           continue;
         }
-        for (const Operation& op : ops) {
-          if (static_cast<int>(op.image.size()) != n_atoms) {
-            continue;
-          }
-          const int j = op.image[static_cast<std::size_t>(a)];
-          if (j >= 0 && j < n_atoms && label[static_cast<std::size_t>(j)] != next) {
-            label[static_cast<std::size_t>(j)] = next;
-            grew = true;
-          }
+        const int j = op.image[static_cast<std::size_t>(a)];
+        if (j >= 0 && j < n_atoms && label[static_cast<std::size_t>(j)] < 0) {
+          label[static_cast<std::size_t>(j)] = next;
+          queue.push_back(j);
         }
       }
     }
@@ -450,6 +467,60 @@ std::vector<EquivalenceSet> orbits_from_operations(const std::vector<Operation>&
     sets[static_cast<std::size_t>(label[static_cast<std::size_t>(i)])].atoms.push_back(i);
   }
   return sets;
+}
+
+void populate_group_metadata(Analysis& a, int n_group) {
+  a.infinite = a.point_group == "Cinfv" || a.point_group == "Dinfh" || a.point_group == "Kh";
+  a.order = a.infinite ? 0 : static_cast<int>(a.operations.size());
+  a.symmetry_number = symmetry_number_for(a.point_group, n_group);
+  if (!a.infinite) {
+    assign_conjugacy_classes(a.operations, a.matrix_tol);
+  }
+  if (!a.operations.empty()) {
+    a.equivalence_sets = orbits_from_operations(a.operations, a.molecule.size());
+  }
+  a.character_table = build_character_table(a.point_group, n_group, a.operations);
+  a.subgroups = constructive_subgroups(a.point_group, n_group);
+}
+
+int dinfh_inversion_partner(const Analysis& a, int atom) {
+  const int n = a.molecule.size();
+  if (atom < 0 || atom >= n) {
+    return -1;
+  }
+  const Atom& ai = a.molecule.atoms[static_cast<std::size_t>(atom)];
+  const double mi = effective_atom_mass(ai);
+  auto compatible = [&](int j) {
+    if (j < 0 || j >= n) {
+      return false;
+    }
+    const Atom& aj = a.molecule.atoms[static_cast<std::size_t>(j)];
+    return aj.atomic_number == ai.atomic_number &&
+           std::abs(effective_atom_mass(aj) - mi) <= kMassTol;
+  };
+  for (const Operation& op : a.operations) {
+    if (op.kind == OperationKind::Inversion && static_cast<int>(op.image.size()) == n) {
+      const int p = op.image[static_cast<std::size_t>(atom)];
+      if (compatible(p)) {
+        return p;
+      }
+      break;
+    }
+  }
+  int partner = -1;
+  double best_d2 = 1e18;
+  for (int j = 0; j < n; ++j) {
+    if (!compatible(j)) {
+      continue;
+    }
+    const double d2 =
+        (a.molecule.atoms[static_cast<std::size_t>(j)].position + ai.position).squaredNorm();
+    if (d2 < best_d2) {
+      best_d2 = d2;
+      partner = j;
+    }
+  }
+  return partner;
 }
 
 } // namespace molsymm::detail

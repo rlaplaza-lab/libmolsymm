@@ -70,8 +70,13 @@ void check_character_table(const molsymm::Analysis& a, const std::string& label,
            std::to_string(ncls));
     }
   }
+  if (ct.class_sizes.size() != csize.size()) {
+    fail(label + " class_sizes count " + std::to_string(ct.class_sizes.size()) +
+         " != " + std::to_string(csize.size()));
+    return;
+  }
   for (std::size_t c = 0; c < csize.size(); ++c) {
-    if (c < ct.class_sizes.size() && ct.class_sizes[c] != csize[c]) {
+    if (ct.class_sizes[c] != csize[c]) {
       fail(label + " class size mismatch for " + ct.class_labels[c]);
     }
   }

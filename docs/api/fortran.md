@@ -26,9 +26,14 @@ on failure. Type `ms_zatom` mirrors the C Z-matrix row.
 | `ms_wyckoff_plans_nsites` / `ms_wyckoff_n_plans` / orbit label accessors / `ms_release_wyckoff_plans` | Orbit plans (`n_sites`) |
 | `ms_assemble_from_au(pg, z, au_xyz, labels, handle, status)` | Group + AU → analysis |
 
-`ms_displacement_geometry(..., plus, ...)`: `1` = plus geometry, `0` = minus.
+`ms_displacement_geometry(dhandle, index, plus, xyz_out, status)`: `index` is
+**1-based** (`1..nd`); `plus` is `1` for `+step` and `0` for `-step`.
+`ms_hessian_from_gradients(dhandle, g_plus, g_minus, hess_out, status)` takes
+flat 1-D `real(c_double)` buffers (`g_plus` / `g_minus` length `3 * n * nd`,
+`hess_out` row-major length `(3 * n)**2`), whereas `ms_symmetrize_data` takes
+2-D `forces(3, n)` and `hessian(3*n, 3*n)`.
 `rep_xyz` is `(3, nrep)`; `piece_xyz` is `(3, nasym)`.
-`au_xyz` for `ms_assemble_from_au` is `(3, n_orbits)`; Wyckoff site indices in
-table/plan accessors are **1-based**.
+`au_xyz` for `ms_assemble_from_au` is `(3, n_orbits)`; Wyckoff site/plan/orbit
+indices in table and plan accessors are **1-based**.
 Representative, copy, and piece atom indices are **1-based** (matching Z-matrix
 indices). C and Python use 0-based indices.

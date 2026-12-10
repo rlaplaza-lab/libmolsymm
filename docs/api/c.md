@@ -9,9 +9,12 @@ Shared conventions (units, frames, indices) are on the
 
 Opaque handles: `molsymm_analysis*`, `molsymm_displacements*`,
 `molsymm_fragmentation*`, `molsymm_assembly*`, `molsymm_wyckoff_table*`,
-`molsymm_wyckoff_plans*`. Status `0` is success;
-`molsymm_last_error()` returns the last message. Free with the matching
-`molsymm_free*` / `molsymm_free`.
+`molsymm_wyckoff_plans*`. Status `0` is success (`-1` on error, including when a
+`char*` buffer is too small for the null-terminated string; handle output
+pointers are nulled on failure); `molsymm_last_error()` returns the last
+thread-local message. Free with `molsymm_free`, `molsymm_free_displacements`,
+`molsymm_free_fragmentation`, `molsymm_free_assembly`,
+`molsymm_free_wyckoff_table`, or `molsymm_free_wyckoff_plans`.
 
 ## Analyze and query
 
@@ -35,7 +38,7 @@ Opaque handles: `molsymm_analysis*`, `molsymm_displacements*`,
 | Function | Description |
 | --- | --- |
 | `molsymm_unique_displacements(a, step, &out)` | Build set |
-| `molsymm_n_displacements` / `molsymm_displacement_atom` / `molsymm_displacement_direction` / `molsymm_displacement_preserved` | Metadata |
+| `molsymm_n_displacements` / `molsymm_displacement_n_atoms` / `molsymm_displacement_atom` / `molsymm_displacement_direction` / `molsymm_displacement_preserved` | Metadata |
 | `molsymm_displacement_geometry(d, index, plus, xyz_out)` | `plus≠0` → +, else − |
 | `molsymm_gradient_from_energies` / `molsymm_hessian_from_gradients` | FD assembly |
 
@@ -43,10 +46,10 @@ Opaque handles: `molsymm_analysis*`, `molsymm_displacements*`,
 
 | Function | Description |
 | --- | --- |
-| `molsymm_make_fragmentation` / representatives, copies, mask, free axes / `molsymm_reconstruct` | Asymmetric unit |
-| `molsymm_subgroup_assembly` / pieces / free axes / `molsymm_assemble` | Subgroup rebuild |
-| `molsymm_wyckoff_positions` / site accessors | Special positions |
-| `molsymm_wyckoff_plans_composition` / `_nsites` / plan accessors | Orbit plans |
+| `molsymm_make_fragmentation` / `molsymm_n_representatives` / `molsymm_representative_atom` / `molsymm_n_copies` / `molsymm_copy_n_atoms` / `molsymm_copy_atoms` / `molsymm_fragment_mask` / `molsymm_n_free_axes` / `molsymm_free_axis` / `molsymm_reconstruct` | Asymmetric unit |
+| `molsymm_subgroup_assembly` / `molsymm_assembly_n_pieces` / `molsymm_assembly_n_atoms` / `molsymm_assembly_piece_n_atoms` / `molsymm_assembly_piece_atoms` / `molsymm_assembly_n_free_axes` / `molsymm_assembly_free_axis` / `molsymm_assemble` | Subgroup rebuild |
+| `molsymm_wyckoff_positions` / `molsymm_wyckoff_n_sites` / `molsymm_wyckoff_site_label` / `molsymm_wyckoff_site_symmetry` / `molsymm_wyckoff_site_multiplicity` / `molsymm_wyckoff_site_dof` | Special positions |
+| `molsymm_wyckoff_plans_composition` / `molsymm_wyckoff_plans_nsites` / `molsymm_wyckoff_n_plans` / `molsymm_wyckoff_plan_n_orbits` / `molsymm_wyckoff_plan_orbit_label` / `molsymm_wyckoff_plan_orbit_z` | Orbit plans |
 | `molsymm_assemble_from_au` | Group + AU → `molsymm_analysis*` |
 
 `rep_xyz` for reconstruct is `3 * n_rep`. `piece_xyz` for assemble is the

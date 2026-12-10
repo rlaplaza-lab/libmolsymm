@@ -3,8 +3,8 @@
 Import as ``molsymm`` (PyPI package ``libmolsymm``). Coordinates are ångströms;
 Z-matrix angles are radians with 1-based indices (``0`` unused). Fragmentation
 indices are 0-based. Prefer positions shaped ``(n, 3)`` (``(3, n)`` is also
-accepted). Numeric results are C-contiguous ``float64`` ndarrays. Failures
-raise ``RuntimeError``.
+accepted when ``n != 3``; ``(3, 3)`` is always interpreted as ``(n=3, 3)``). Numeric results are
+C-contiguous ``float64`` ndarrays. Failures raise ``RuntimeError``.
 
 Typical workflow:
 
@@ -23,6 +23,8 @@ from typing import TypeAlias
 
 import numpy as np
 import numpy.typing as npt
+
+__version__: str
 
 ArrayLike: TypeAlias = npt.ArrayLike
 Float64Array: TypeAlias = npt.NDArray[np.float64]
@@ -365,7 +367,7 @@ class Symmetrized:
 
     @property
     def forces(self) -> Float64Array | None:
-        """Symmetrized forces ``(n, 3)``, or ``None`` if omitted (also if input was flat)."""
+        """Symmetrized forces ``(n, 3)`` (even when input was flat ``(3n,)``), or ``None``."""
 
     @property
     def hessian(self) -> Float64Array | None:
@@ -387,7 +389,7 @@ def analyze(
     numbers : sequence of int
         Atomic numbers, length ``n``.
     positions : array_like
-        Cartesian coordinates, shape ``(n, 3)`` or ``(3, n)``, in ångströms.
+        Cartesian coordinates, shape ``(n, 3)`` (or ``(3, n)`` when ``n != 3``), in ångströms.
     primary : float, optional
         Geometry tolerance in Å (default ``1e-3``).
 
@@ -427,7 +429,7 @@ def symmetrize(
     numbers : sequence of int
         Atomic numbers, length ``n``.
     positions : array_like
-        Cartesian coordinates, shape ``(n, 3)`` or ``(3, n)``.
+        Cartesian coordinates, shape ``(n, 3)`` (or ``(3, n)`` when ``n != 3``).
     point_group : str
         Target point-group label (e.g. ``C2v``, ``D6h``).
     forces : array_like, optional
@@ -508,48 +510,171 @@ def zmatrix_to_xyz(entries: Sequence[ZMatrixRow]) -> Float64Array:
     """
 
 class WyckoffSite:
-    """One special position of a finite point group (Cotton frame)."""
+    """One special position (stratum) of a finite point group in the Cotton frame.
+
+    Attributes
+    ----------
+    label : str
+        Multiplicity and Wyckoff letter (e.g. ``"1a"``, ``"6a"``).
+    site_symmetry : str
+        Stabilizer point-group label (e.g. ``"C4v"``).
+    multiplicity : int
+        Number of symmetry-equivalent atoms in this orbit.
+    degrees_of_freedom : int
+        Stratum dimension (``0`` origin, ``1`` axis, ``2`` plane, ``3`` generic).
+    """
 
     label: str
+    """Multiplicity and Wyckoff letter."""
     site_symmetry: str
+    """Stabilizer point-group label."""
     multiplicity: int
+    """Orbit multiplicity under the point group."""
     degrees_of_freedom: int
-    projector: Float64Array
-    chamber: Float64Array
+    """Stratum dimension (0..3)."""
+
+    @property
+    def projector(self) -> Float64Array:
+        """Orthogonal projector ``(3, 3)`` onto the Cotton-frame site subspace."""
+
+    @property
+    def chamber(self) -> Float64Array:
+        """Inward half-space normals ``(m, 3)`` defining the fundamental chamber."""
 
 class WyckoffOrbit:
-    """One orbit assignment inside a ``WyckoffPlan``."""
+    """One orbit assignment inside a ``WyckoffPlan``.
+
+    Attributes
+    ----------
+    atomic_number : int
+        Element atomic number (``0`` when the plan was created from ``n_sites``).
+    label : str
+        Wyckoff site label (e.g. ``"6a"``).
+    multiplicity : int
+        Orbit size.
+    degrees_of_freedom : int
+        Stratum dimension (0..3).
+    """
 
     atomic_number: int
+    """Element atomic number (``0`` for composition-free plans)."""
     label: str
+    """Wyckoff site label."""
     multiplicity: int
+    """Orbit size."""
     degrees_of_freedom: int
+    """Stratum dimension (0..3)."""
 
 class WyckoffPlan:
-    """Orbit assignment for a composition under a point group."""
+    """Orbit assignment for a composition under a finite point group.
+
+    Attributes
+    ----------
+    point_group : str
+        Schönflies point-group label.
+    order : int
+        Group order.
+    orbits : list of WyckoffOrbit
+        Ordered list of Wyckoff orbit assignments.
+    """
 
     point_group: str
+    """Schönflies point-group label."""
     order: int
+    """Group order."""
     orbits: list[WyckoffOrbit]
+    """Ordered list of Wyckoff orbit assignments."""
 
     def assemble(self, positions: ArrayLike) -> Analysis:
-        """Expand one Cotton-frame position per orbit into an ``Analysis``."""
+        """Expand one Cotton-frame position per orbit into an ``Analysis``.
+
+        Parameters
+        ----------
+        positions : array_like
+            Asymmetric-unit coordinates, shape ``(n_orbits, 3)`` (or ``(3, n_orbits)``
+            when ``n_orbits != 3``).
+
+        Returns
+        -------
+        Analysis
+            Assembled molecule and group operations in the Cotton frame.
+
+        Raises
+        ------
+        RuntimeError
+            If a position lies off its site stratum or orbits collide.
+        """
 
 def wyckoff_positions(point_group: str) -> list[WyckoffSite]:
-    """List special positions of a finite Schönflies group."""
+    """List special and general Wyckoff positions of a finite Schönflies group.
+
+    Parameters
+    ----------
+    point_group : str
+        Finite Schönflies point-group label (e.g. ``"C2v"``, ``"Oh"``).
+
+    Returns
+    -------
+    list of WyckoffSite
+        Sites ordered by ascending multiplicity and degrees of freedom.
+
+    Raises
+    ------
+    RuntimeError
+        If ``point_group`` is unknown or infinite.
+    """
 
 def wyckoff_plans(
     point_group: str,
     composition: Sequence[int] | int,
 ) -> list[WyckoffPlan]:
-    """Partition a composition (or ``n_sites``) into orbit plans."""
+    """Partition an atomic-number composition or site count into Wyckoff orbit plans.
+
+    Parameters
+    ----------
+    point_group : str
+        Finite Schönflies point-group label.
+    composition : sequence of int or int
+        Either per-atom atomic numbers (e.g. ``[16, 9, 9, 9, 9, 9, 9]``) or total
+        number of sites ``n_sites >= 0``.
+
+    Returns
+    -------
+    list of WyckoffPlan
+        Compatible orbit assignments ordered by orbit count and total degrees of freedom.
+
+    Raises
+    ------
+    RuntimeError
+        If ``point_group`` is unknown/infinite or ``n_sites < 0``.
+    """
 
 def wyckoff_plan(
     point_group: str,
     site_labels: Sequence[str],
     atomic_numbers: Sequence[int] = (),
 ) -> WyckoffPlan:
-    """Build one plan from explicit site labels."""
+    """Build a single ``WyckoffPlan`` from explicit site labels.
+
+    Parameters
+    ----------
+    point_group : str
+        Finite Schönflies point-group label.
+    site_labels : sequence of str
+        Wyckoff site label for each orbit (e.g. ``["1a", "6a"]``).
+    atomic_numbers : sequence of int, optional
+        Representative atomic number per orbit (must match ``len(site_labels)`` if given).
+
+    Returns
+    -------
+    WyckoffPlan
+        Validated orbit plan ready for ``assemble``.
+
+    Raises
+    ------
+    RuntimeError
+        If a site label is unknown, an origin site is reused, or lengths mismatch.
+    """
 
 def assemble_from_au(
     point_group: str,
@@ -557,4 +682,27 @@ def assemble_from_au(
     positions: ArrayLike,
     site_labels: Sequence[str],
 ) -> Analysis:
-    """Expand asymmetric-unit coordinates for the given sites into an ``Analysis``."""
+    """Expand asymmetric-unit coordinates for the given Wyckoff sites into an ``Analysis``.
+
+    Parameters
+    ----------
+    point_group : str
+        Finite Schönflies point-group label.
+    numbers : sequence of int
+        Representative atomic number for each orbit.
+    positions : array_like
+        Cotton-frame asymmetric-unit coordinates, shape ``(n_orbits, 3)`` (or
+        ``(3, n_orbits)`` when ``n_orbits != 3``).
+    site_labels : sequence of str
+        Wyckoff site label for each orbit.
+
+    Returns
+    -------
+    Analysis
+        Assembled molecule and group metadata in the Cotton frame.
+
+    Raises
+    ------
+    RuntimeError
+        If inputs mismatch, a position is off-stratum, or distinct orbits collide.
+    """

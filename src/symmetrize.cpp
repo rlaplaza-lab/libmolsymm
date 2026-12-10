@@ -36,52 +36,21 @@ double Analysis::symmetrize() {
       p.y() = 0.0;
     }
     if (point_group == "Dinfh") {
-      const Operation* inv = nullptr;
-      for (const Operation& op : operations) {
-        if (op.kind == OperationKind::Inversion && static_cast<int>(op.image.size()) == n) {
-          inv = &op;
-          break;
-        }
-      }
       std::vector<char> done(static_cast<std::size_t>(n), 0);
       for (int i = 0; i < n; ++i) {
         if (done[static_cast<std::size_t>(i)]) {
           continue;
         }
-        const Vec3 pi = molecule.atoms[static_cast<std::size_t>(i)].position;
-        int partner = -1;
-        if (inv != nullptr) {
-          partner = inv->image[static_cast<std::size_t>(i)];
-          if (partner < 0 || partner >= n ||
-              molecule.atoms[static_cast<std::size_t>(partner)].atomic_number !=
-                  molecule.atoms[static_cast<std::size_t>(i)].atomic_number) {
-            partner = -1;
-          }
+        int partner = detail::dinfh_inversion_partner(*this, i);
+        if (partner < 0 || partner >= n || done[static_cast<std::size_t>(partner)]) {
+          partner = i;
         }
-        if (partner < 0) {
-          double best = 1e9;
-          for (int j = 0; j < n; ++j) {
-            if (molecule.atoms[static_cast<std::size_t>(j)].atomic_number !=
-                molecule.atoms[static_cast<std::size_t>(i)].atomic_number) {
-              continue;
-            }
-            const double d = (molecule.atoms[static_cast<std::size_t>(j)].position + pi).norm();
-            if (d < best) {
-              best = d;
-              partner = j;
-            }
-          }
-        }
-        if (partner >= 0) {
-          const double z =
-              0.5 * (std::abs(pi.z()) +
-                     std::abs(molecule.atoms[static_cast<std::size_t>(partner)].position.z()));
-          const double s = (pi.z() >= 0) ? 1.0 : -1.0;
-          molecule.atoms[static_cast<std::size_t>(i)].position = Vec3(0, 0, s * z);
-          molecule.atoms[static_cast<std::size_t>(partner)].position = Vec3(0, 0, -s * z);
-          done[static_cast<std::size_t>(i)] = 1;
-          done[static_cast<std::size_t>(partner)] = 1;
-        }
+        const double z_sym = 0.5 * (molecule.atoms[static_cast<std::size_t>(i)].position.z() -
+                                    molecule.atoms[static_cast<std::size_t>(partner)].position.z());
+        molecule.atoms[static_cast<std::size_t>(i)].position = Vec3(0.0, 0.0, z_sym);
+        molecule.atoms[static_cast<std::size_t>(partner)].position = Vec3(0.0, 0.0, -z_sym);
+        done[static_cast<std::size_t>(i)] = 1;
+        done[static_cast<std::size_t>(partner)] = 1;
       }
     }
   } else if (!operations.empty()) {

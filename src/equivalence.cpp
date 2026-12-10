@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
+#include <vector>
 
 namespace molsymm {
 
@@ -11,18 +13,17 @@ namespace {
 
 struct Fingerprint {
   int z = 0;
+  double mass = 0.0;
   double r = 0.0;
   std::vector<double> dists;
 };
 
+bool specs_match(const Fingerprint& a, const Fingerprint& b, double tol) {
+  return a.z == b.z && std::abs(a.mass - b.mass) <= detail::kMassTol && std::abs(a.r - b.r) <= tol;
+}
+
 bool fingerprints_match(const Fingerprint& a, const Fingerprint& b, double tol) {
-  if (a.z != b.z) {
-    return false;
-  }
-  if (std::abs(a.r - b.r) > tol) {
-    return false;
-  }
-  if (a.dists.size() != b.dists.size()) {
+  if (!specs_match(a, b, tol) || a.dists.size() != b.dists.size()) {
     return false;
   }
   for (std::size_t i = 0; i < a.dists.size(); ++i) {
@@ -33,51 +34,137 @@ bool fingerprints_match(const Fingerprint& a, const Fingerprint& b, double tol) 
   return true;
 }
 
-Fingerprint make_fp(const Molecule& mol, int i) {
-  Fingerprint fp;
-  fp.z = mol.atoms[static_cast<std::size_t>(i)].atomic_number;
-  fp.r = mol.atoms[static_cast<std::size_t>(i)].position.norm();
-  fp.dists.reserve(mol.atoms.size());
-  for (int j = 0; j < mol.size(); ++j) {
-    fp.dists.push_back((mol.atoms[static_cast<std::size_t>(i)].position -
-                        mol.atoms[static_cast<std::size_t>(j)].position)
-                           .norm());
-  }
-  std::sort(fp.dists.begin(), fp.dists.end());
-  return fp;
-}
-
 } // namespace
 
 std::vector<EquivalenceSet> build_equivalence_sets(const Molecule& mol, double tol) {
-  const int n = mol.size();
+  const auto n = mol.atoms.size();
+  if (n == 0) {
+    return {};
+  }
   std::vector<Fingerprint> fps(n);
-  for (int i = 0; i < n; ++i) {
-    fps[static_cast<std::size_t>(i)] = make_fp(mol, i);
+  for (std::size_t i = 0; i < n; ++i) {
+    const Atom& a = mol.atoms[i];
+    fps[i].z = a.atomic_number;
+    fps[i].mass = detail::effective_atom_mass(a);
+    fps[i].r = a.position.norm();
+  }
+
+  std::vector<std::size_t> order(n);
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+    if (fps[a].z != fps[b].z) {
+      return fps[a].z < fps[b].z;
+    }
+    return fps[a].r < fps[b].r;
+  });
+  std::vector<std::size_t> rank(n);
+  for (std::size_t p = 0; p < n; ++p) {
+    rank[order[p]] = p;
+  }
+
+  auto for_radial_neighbors = [&](std::size_t i, auto&& fn) {
+    const std::size_t p0 = rank[i];
+    const int zi = fps[i].z;
+    const double ri = fps[i].r;
+    for (std::size_t p = p0; p > 0;) {
+      --p;
+      const std::size_t j = order[p];
+      if (fps[j].z != zi || ri - fps[j].r > tol) {
+        break;
+      }
+      if (!fn(j)) {
+        return;
+      }
+    }
+    for (std::size_t p = p0 + 1; p < n; ++p) {
+      const std::size_t j = order[p];
+      if (fps[j].z != zi || fps[j].r - ri > tol) {
+        break;
+      }
+      if (!fn(j)) {
+        return;
+      }
+    }
+  };
+
+  std::vector<char> need_dists(n, 0);
+  std::size_t need_count = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    for_radial_neighbors(i, [&](std::size_t j) {
+      if (specs_match(fps[i], fps[j], tol)) {
+        need_dists[i] = 1;
+        ++need_count;
+        return false;
+      }
+      return true;
+    });
+  }
+
+  if (need_count > 0) {
+    // Symmetric pairwise distances: compute each needed pair once.
+    std::vector<double> dmat;
+    const bool use_table = (need_count > 4 && n <= 2048);
+    if (use_table) {
+      dmat.assign(n * n, 0.0);
+      for (std::size_t i = 0; i < n; ++i) {
+        const Vec3& pi = mol.atoms[i].position;
+        for (std::size_t j = i + 1; j < n; ++j) {
+          if (!need_dists[i] && !need_dists[j]) {
+            continue;
+          }
+          const Vec3& pj = mol.atoms[j].position;
+          const double dx = pi.x() - pj.x();
+          const double dy = pi.y() - pj.y();
+          const double dz = pi.z() - pj.z();
+          const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+          dmat[i * n + j] = d;
+          dmat[j * n + i] = d;
+        }
+      }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+      if (!need_dists[i]) {
+        continue;
+      }
+      auto& dists = fps[i].dists;
+      dists.resize(n);
+      if (use_table) {
+        std::copy_n(dmat.data() + i * n, n, dists.data());
+      } else {
+        const Vec3& pi = mol.atoms[i].position;
+        for (std::size_t j = 0; j < n; ++j) {
+          const Vec3& pj = mol.atoms[j].position;
+          const double dx = pi.x() - pj.x();
+          const double dy = pi.y() - pj.y();
+          const double dz = pi.z() - pj.z();
+          dists[j] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+      }
+      std::sort(dists.begin(), dists.end());
+    }
   }
 
   std::vector<int> label(n, -1);
   int next = 0;
-  for (int i = 0; i < n; ++i) {
-    if (label[static_cast<std::size_t>(i)] >= 0) {
+  for (std::size_t i = 0; i < n; ++i) {
+    if (label[i] >= 0) {
       continue;
     }
-    label[static_cast<std::size_t>(i)] = next;
-    for (int j = i + 1; j < n; ++j) {
-      if (label[static_cast<std::size_t>(j)] >= 0) {
-        continue;
-      }
-      if (fingerprints_match(
-              fps[static_cast<std::size_t>(i)], fps[static_cast<std::size_t>(j)], tol)) {
-        label[static_cast<std::size_t>(j)] = next;
-      }
+    label[i] = next;
+    if (need_dists[i]) {
+      for_radial_neighbors(i, [&](std::size_t j) {
+        if (j > i && label[j] < 0 && fingerprints_match(fps[i], fps[j], tol)) {
+          label[j] = next;
+        }
+        return true;
+      });
     }
     ++next;
   }
 
-  std::vector<EquivalenceSet> sets(next);
-  for (int i = 0; i < n; ++i) {
-    sets[static_cast<std::size_t>(label[static_cast<std::size_t>(i)])].atoms.push_back(i);
+  std::vector<EquivalenceSet> sets(static_cast<std::size_t>(next));
+  for (std::size_t i = 0; i < n; ++i) {
+    sets[static_cast<std::size_t>(label[i])].atoms.push_back(static_cast<int>(i));
   }
   return sets;
 }

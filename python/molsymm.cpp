@@ -1,20 +1,30 @@
 #include "molsymm/molsymm.hpp"
 
-#include <nanobind/eigen/dense.h>
+#include <Eigen/Dense>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <cstring>
+#include <memory>
+#include <span>
 #include <utility>
 #include <vector>
+
+#ifndef MOLSYMM_VERSION
+#define MOLSYMM_VERSION "0.0.0"
+#endif
 
 namespace nb = nanobind;
 
 namespace {
 
+static_assert(sizeof(molsymm::Vec3) == 3 * sizeof(double), "Vec3 must pack 3 doubles");
+
 using NpMatrix = nb::ndarray<nb::numpy, double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 using NpVector = nb::ndarray<nb::numpy, double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using NpConstAny = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
 
 constexpr const char* kZEntryHint =
     "z-matrix entry must be (Z), (Z, bond_to, R), (Z, bond_to, R, angle_to, angle), "
@@ -64,22 +74,25 @@ nb::object cast_move(NpVector v) {
 }
 
 NpMatrix owned_matrix(std::size_t rows, std::size_t cols) {
-  auto* data = new double[rows * cols];
+  auto buf = std::make_unique<double[]>(rows * cols);
+  double* data = buf.get();
   nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  (void)buf.release();
   return NpMatrix(data, {rows, cols}, owner);
 }
 
 NpVector owned_vector(std::size_t n) {
-  auto* data = new double[n];
+  auto buf = std::make_unique<double[]>(n);
+  double* data = buf.get();
   nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<double*>(p); });
+  (void)buf.release();
   return NpVector(data, {n}, owner);
 }
 
-NpMatrix positions_to_rows(const std::vector<molsymm::Vec3>& pos) {
-  const auto n = pos.size();
-  NpMatrix xyz = owned_matrix(n, 3);
+NpMatrix positions_to_rows(std::span<const molsymm::Vec3> pos) {
+  NpMatrix xyz = owned_matrix(pos.size(), 3);
   double* data = xyz.data();
-  for (std::size_t i = 0; i < n; ++i) {
+  for (std::size_t i = 0; i < pos.size(); ++i) {
     data[3 * i + 0] = pos[i].x();
     data[3 * i + 1] = pos[i].y();
     data[3 * i + 2] = pos[i].z();
@@ -125,37 +138,134 @@ NpMatrix matrix_to_numpy(const Eigen::MatrixBase<Derived>& m) {
 NpVector vector_to_numpy(const Eigen::VectorXd& v) {
   const auto n = static_cast<std::size_t>(v.size());
   NpVector out = owned_vector(n);
-  double* data = out.data();
-  for (std::size_t i = 0; i < n; ++i) {
-    data[i] = v(static_cast<Eigen::Index>(i));
+  if (n > 0) {
+    std::memcpy(out.data(), v.data(), n * sizeof(double));
   }
   return out;
 }
 
 NpMatrix forces_to_rows(const Eigen::VectorXd& forces) {
-  const auto n = static_cast<int>(forces.size() / 3);
-  NpMatrix f = owned_matrix(static_cast<std::size_t>(n), 3);
-  double* data = f.data();
-  for (int i = 0; i < n; ++i) {
-    data[static_cast<std::size_t>(3 * i + 0)] = forces(3 * i);
-    data[static_cast<std::size_t>(3 * i + 1)] = forces(3 * i + 1);
-    data[static_cast<std::size_t>(3 * i + 2)] = forces(3 * i + 2);
+  const auto n = static_cast<std::size_t>(forces.size() / 3);
+  NpMatrix f = owned_matrix(n, 3);
+  if (n > 0) {
+    std::memcpy(f.data(), forces.data(), n * 3 * sizeof(double));
   }
   return f;
 }
 
-std::vector<molsymm::Vec3> parse_positions(const Eigen::MatrixXd& positions, int expected) {
-  Eigen::MatrixXd rows;
-  if (positions.cols() == 3 && positions.rows() == expected) {
-    rows = positions;
-  } else if (positions.rows() == 3 && positions.cols() == expected) {
-    rows = positions.transpose();
-  } else {
+NpConstAny as_c_double_array(nb::handle obj, const char* err_msg) {
+  if (nb::isinstance<nb::str>(obj) || nb::isinstance<nb::bytes>(obj)) {
+    throw molsymm::Error(err_msg);
+  }
+  if (nb::isinstance<NpConstAny>(obj)) {
+    return nb::cast<NpConstAny>(obj);
+  }
+  try {
+    nb::object arr = nb::module_::import_("numpy").attr("asarray")(
+        obj, nb::arg("dtype") = "float64", nb::arg("order") = "C");
+    return nb::cast<NpConstAny>(arr);
+  } catch (const nb::python_error&) {
+    throw molsymm::Error(err_msg);
+  } catch (const nb::cast_error&) {
+    throw molsymm::Error(err_msg);
+  }
+}
+
+molsymm::Molecule make_molecule(const std::vector<int>& numbers, nb::handle positions) {
+  const auto n = static_cast<int>(numbers.size());
+  const NpConstAny arr = as_c_double_array(positions, "positions must be (n,3) or (3,n)");
+  if (arr.ndim() != 2) {
     throw molsymm::Error("positions must be (n,3) or (3,n)");
   }
-  std::vector<molsymm::Vec3> out(static_cast<std::size_t>(expected));
-  for (int i = 0; i < expected; ++i) {
-    out[static_cast<std::size_t>(i)] = rows.row(i).transpose();
+  const auto rows = static_cast<int>(arr.shape(0));
+  const auto cols = static_cast<int>(arr.shape(1));
+  if (cols == 3) {
+    if (rows != n) {
+      throw molsymm::Error("numbers/positions size mismatch");
+    }
+    return molsymm::Molecule(numbers,
+                             std::span<const double>{arr.data(), 3 * static_cast<std::size_t>(n)});
+  }
+  if (rows == 3) {
+    if (cols != n) {
+      throw molsymm::Error("numbers/positions size mismatch");
+    }
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> m(
+        arr.data(), 3, n);
+    Eigen::Matrix<double, 3, Eigen::Dynamic> col = m;
+    return molsymm::Molecule(numbers, col);
+  }
+  throw molsymm::Error("positions must be (n,3) or (3,n)");
+}
+
+Eigen::VectorXd parse_forces(nb::handle obj, int n) {
+  const NpConstAny arr = as_c_double_array(obj, "forces must be (n,3), (3,n), or flat (3n,)");
+  if (arr.ndim() == 1 && static_cast<int>(arr.shape(0)) == 3 * n) {
+    return Eigen::Map<const Eigen::VectorXd>(arr.data(), 3 * n);
+  }
+  if (arr.ndim() == 2 && static_cast<int>(arr.shape(0)) == n && arr.shape(1) == 3) {
+    return Eigen::Map<const Eigen::VectorXd>(arr.data(), 3 * n);
+  }
+  if (arr.ndim() == 2 && arr.shape(0) == 3 && static_cast<int>(arr.shape(1)) == n) {
+    Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>> m(
+        arr.data(), 3, n);
+    Eigen::Matrix<double, 3, Eigen::Dynamic> col = m;
+    return Eigen::Map<const Eigen::VectorXd>(col.data(), 3 * n);
+  }
+  throw molsymm::Error("forces must be (n,3), (3,n), or flat (3n,)");
+}
+
+Eigen::MatrixXd parse_hessian(nb::handle obj, int n) {
+  const NpConstAny arr = as_c_double_array(obj, "hessian must be (3n,3n)");
+  if (arr.ndim() != 2 || static_cast<int>(arr.shape(0)) != 3 * n ||
+      static_cast<int>(arr.shape(1)) != 3 * n) {
+    throw molsymm::Error("hessian must be (3n,3n)");
+  }
+  return Eigen::Map<const Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>>(
+      arr.data(), 3 * n, 3 * n);
+}
+
+std::vector<molsymm::Vec3> parse_positions(nb::handle positions, int expected) {
+  const NpConstAny arr = as_c_double_array(positions, "positions must be (n,3) or (3,n)");
+  if (arr.ndim() != 2) {
+    throw molsymm::Error("positions must be (n,3) or (3,n)");
+  }
+  const auto rows = static_cast<int>(arr.shape(0));
+  const auto cols = static_cast<int>(arr.shape(1));
+  const double* data = arr.data();
+  const auto count = static_cast<std::size_t>(expected);
+  std::vector<molsymm::Vec3> out(count);
+  if (cols == 3 && rows == expected) {
+    for (std::size_t i = 0; i < count; ++i) {
+      const std::size_t k = 3 * i;
+      out[i] = molsymm::Vec3(data[k], data[k + 1], data[k + 2]);
+    }
+    return out;
+  }
+  if (rows == 3 && cols == expected) {
+    for (std::size_t i = 0; i < count; ++i) {
+      out[i] = molsymm::Vec3(data[i], data[count + i], data[2 * count + i]);
+    }
+    return out;
+  }
+  throw molsymm::Error("positions must be (n,3) or (3,n)");
+}
+
+std::vector<Eigen::VectorXd> parse_gradient_list(nb::handle seq_obj) {
+  if (!nb::isinstance<nb::sequence>(seq_obj) || nb::isinstance<nb::str>(seq_obj) ||
+      nb::isinstance<nb::bytes>(seq_obj)) {
+    throw molsymm::Error("gradients must be a sequence of 1-D arrays");
+  }
+  auto seq = nb::cast<nb::sequence>(seq_obj);
+  std::vector<Eigen::VectorXd> out;
+  out.reserve(nb::len(seq));
+  for (nb::handle item : seq) {
+    const NpConstAny arr = as_c_double_array(item, "each gradient must be a 1-D array");
+    if (arr.ndim() != 1) {
+      throw molsymm::Error("each gradient must be a 1-D array");
+    }
+    out.emplace_back(
+        Eigen::Map<const Eigen::VectorXd>(arr.data(), static_cast<Eigen::Index>(arr.shape(0))));
   }
   return out;
 }
@@ -179,6 +289,7 @@ free_axes_prop(const std::vector<molsymm::FragmentSite>& sites) {
 
 NB_MODULE(molsymm, m) {
   m.doc() = "Molecular point-group symmetry, including Z-matrix input";
+  m.attr("__version__") = MOLSYMM_VERSION;
 
   nb::class_<molsymm::Analysis>(m, "Analysis")
       .def_ro("point_group", &molsymm::Analysis::point_group)
@@ -218,7 +329,7 @@ NB_MODULE(molsymm, m) {
              }
              return nb::make_tuple(rms, cast_move(positions_to_rows(pos)));
            })
-      .def("select_subgroup", &molsymm::Analysis::select_subgroup)
+      .def("select_subgroup", &molsymm::Analysis::select_subgroup, nb::arg("name"))
       .def(
           "displacements",
           [](const molsymm::Analysis& a, double step) {
@@ -243,18 +354,29 @@ NB_MODULE(molsymm, m) {
                    [](const molsymm::DisplacementSet& d) { return molecules_to_list(d.plus); })
       .def_prop_ro("minus",
                    [](const molsymm::DisplacementSet& d) { return molecules_to_list(d.minus); })
-      .def("gradient_from_energies",
-           [](const molsymm::DisplacementSet& d,
-              const std::vector<double>& ep,
-              const std::vector<double>& em) {
-             return cast_move(vector_to_numpy(d.gradient_from_energies(ep, em)));
-           })
-      .def("hessian_from_gradients",
-           [](const molsymm::DisplacementSet& d,
-              const std::vector<Eigen::VectorXd>& gp,
-              const std::vector<Eigen::VectorXd>& gm) {
-             return cast_move(matrix_to_numpy(d.hessian_from_gradients(gp, gm)));
-           });
+      .def(
+          "gradient_from_energies",
+          [](const molsymm::DisplacementSet& d, const nb::object& ep, const nb::object& em) {
+            const NpConstAny ep_arr = as_c_double_array(ep, "energies must be a 1-D array");
+            const NpConstAny em_arr = as_c_double_array(em, "energies must be a 1-D array");
+            if (ep_arr.ndim() != 1 || em_arr.ndim() != 1) {
+              throw molsymm::Error("energies must be a 1-D array");
+            }
+            return cast_move(vector_to_numpy(
+                d.gradient_from_energies(std::span<const double>{ep_arr.data(), ep_arr.shape(0)},
+                                         std::span<const double>{em_arr.data(), em_arr.shape(0)})));
+          },
+          nb::arg("ep"),
+          nb::arg("em"))
+      .def(
+          "hessian_from_gradients",
+          [](const molsymm::DisplacementSet& d, const nb::object& gp, const nb::object& gm) {
+            const auto gp_vecs = parse_gradient_list(gp);
+            const auto gm_vecs = parse_gradient_list(gm);
+            return cast_move(matrix_to_numpy(d.hessian_from_gradients(gp_vecs, gm_vecs)));
+          },
+          nb::arg("gp"),
+          nb::arg("gm"));
 
   nb::class_<molsymm::Fragmentation>(m, "Fragmentation")
       .def_ro("representatives", &molsymm::Fragmentation::representatives)
@@ -275,7 +397,7 @@ NB_MODULE(molsymm, m) {
                    [](const molsymm::Fragmentation& f) { return free_axes_prop(f.sites); })
       .def(
           "reconstruct",
-          [](const molsymm::Fragmentation& f, const Eigen::MatrixXd& positions) {
+          [](const molsymm::Fragmentation& f, const nb::object& positions) {
             return cast_move(molecule_to_rows(molsymm::reconstruct(
                 f, parse_positions(positions, static_cast<int>(f.representatives.size())))));
           },
@@ -302,8 +424,7 @@ NB_MODULE(molsymm, m) {
             }
             std::vector<std::vector<molsymm::Vec3>> piece_pos(a.pieces.size());
             for (std::size_t p = 0; p < a.pieces.size(); ++p) {
-              piece_pos[p] = parse_positions(nb::cast<Eigen::MatrixXd>(pieces[p]),
-                                             static_cast<int>(a.pieces[p].atoms.size()));
+              piece_pos[p] = parse_positions(pieces[p], static_cast<int>(a.pieces[p].atoms.size()));
             }
             return cast_move(molecule_to_rows(molsymm::assemble(a, piece_pos)));
           },
@@ -311,25 +432,10 @@ NB_MODULE(molsymm, m) {
 
   m.def(
       "analyze",
-      [](const std::vector<int>& numbers, const Eigen::MatrixXd& positions, double primary) {
-        if (positions.cols() != 3 && positions.rows() != 3) {
-          throw molsymm::Error("positions must be (n,3) or (3,n)");
-        }
+      [](const std::vector<int>& numbers, const nb::object& positions, double primary) {
         molsymm::Tolerances tol;
         tol.primary = primary;
-        if (positions.cols() == 3) {
-          Eigen::MatrixXd xyz = positions.transpose();
-          if (static_cast<int>(numbers.size()) != xyz.cols()) {
-            throw molsymm::Error("numbers/positions size mismatch");
-          }
-          molsymm::Molecule mol(numbers, xyz);
-          return molsymm::analyze(mol, tol);
-        }
-        if (static_cast<int>(numbers.size()) != positions.cols()) {
-          throw molsymm::Error("numbers/positions size mismatch");
-        }
-        molsymm::Molecule mol(numbers, positions);
-        return molsymm::analyze(mol, tol);
+        return molsymm::analyze(make_molecule(numbers, positions), tol);
       },
       nb::arg("numbers"),
       nb::arg("positions"),
@@ -357,66 +463,25 @@ NB_MODULE(molsymm, m) {
   m.def(
       "symmetrize",
       [](const std::vector<int>& numbers,
-         const Eigen::MatrixXd& positions,
+         const nb::object& positions,
          const std::string& point_group,
          const nb::object& forces,
          const nb::object& hessian,
          double primary) {
-        if (positions.cols() != 3 && positions.rows() != 3) {
-          throw molsymm::Error("positions must be (n,3) or (3,n)");
-        }
         const auto n = static_cast<int>(numbers.size());
-        molsymm::Molecule mol;
-        if (positions.cols() == 3) {
-          if (positions.rows() != n) {
-            throw molsymm::Error("numbers/positions size mismatch");
-          }
-          mol = molsymm::Molecule(numbers, positions.transpose());
-        } else {
-          if (positions.cols() != n) {
-            throw molsymm::Error("numbers/positions size mismatch");
-          }
-          mol = molsymm::Molecule(numbers, positions);
-        }
+        molsymm::Molecule mol = make_molecule(numbers, positions);
 
         Eigen::VectorXd forces_vec;
         const Eigen::VectorXd* forces_ptr = nullptr;
         if (!forces.is_none()) {
-          const bool flat = nb::hasattr(forces, "ndim") && nb::cast<int>(forces.attr("ndim")) == 1;
-          if (flat) {
-            forces_vec = nb::cast<Eigen::VectorXd>(forces);
-            if (forces_vec.size() != 3 * n) {
-              throw molsymm::Error("forces must be (n,3), (3,n), or flat (3n,)");
-            }
-          } else {
-            auto fmat = nb::cast<Eigen::MatrixXd>(forces);
-            forces_vec.resize(3 * n);
-            if (fmat.cols() == 3 && fmat.rows() == n) {
-              for (int i = 0; i < n; ++i) {
-                forces_vec.segment<3>(3 * i) = fmat.row(i).transpose();
-              }
-            } else if (fmat.rows() == 3 && fmat.cols() == n) {
-              for (int i = 0; i < n; ++i) {
-                forces_vec.segment<3>(3 * i) = fmat.col(i);
-              }
-            } else if (fmat.size() == 3 * n) {
-              for (int k = 0; k < 3 * n; ++k) {
-                forces_vec(k) = fmat.data()[k];
-              }
-            } else {
-              throw molsymm::Error("forces must be (n,3), (3,n), or flat (3n,)");
-            }
-          }
+          forces_vec = parse_forces(forces, n);
           forces_ptr = &forces_vec;
         }
 
         Eigen::MatrixXd hess_mat;
         const Eigen::MatrixXd* hess_ptr = nullptr;
         if (!hessian.is_none()) {
-          hess_mat = nb::cast<Eigen::MatrixXd>(hessian);
-          if (hess_mat.rows() != 3 * n || hess_mat.cols() != 3 * n) {
-            throw molsymm::Error("hessian must be (3n,3n)");
-          }
+          hess_mat = parse_hessian(hessian, n);
           hess_ptr = &hess_mat;
         }
 
@@ -473,7 +538,7 @@ NB_MODULE(molsymm, m) {
       .def_ro("orbits", &molsymm::WyckoffPlan::orbits)
       .def(
           "assemble",
-          [](const molsymm::WyckoffPlan& plan, const Eigen::MatrixXd& positions) {
+          [](const molsymm::WyckoffPlan& plan, const nb::object& positions) {
             return plan.assemble(parse_positions(positions, static_cast<int>(plan.orbits.size())));
           },
           nb::arg("positions"));
@@ -486,7 +551,10 @@ NB_MODULE(molsymm, m) {
   m.def(
       "wyckoff_plans",
       [](const std::string& point_group, const nb::object& composition) -> nb::object {
-        if (nb::isinstance<nb::int_>(composition)) {
+        if (nb::isinstance<nb::bool_>(composition)) {
+          throw nb::type_error("composition must be an int or sequence of ints, not bool");
+        }
+        if (PyIndex_Check(composition.ptr()) != 0) {
           return nb::cast(molsymm::wyckoff_plans(point_group, nb::cast<int>(composition)));
         }
         return nb::cast(
@@ -510,7 +578,7 @@ NB_MODULE(molsymm, m) {
       "assemble_from_au",
       [](const std::string& point_group,
          const std::vector<int>& numbers,
-         const Eigen::MatrixXd& positions,
+         const nb::object& positions,
          const std::vector<std::string>& site_labels) {
         return molsymm::assemble_from_au(
             point_group,

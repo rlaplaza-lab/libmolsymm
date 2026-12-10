@@ -38,6 +38,7 @@ def _assert_f64(arr: object, shape: tuple[int, ...]) -> Float64Array:
 
 
 def test_analyze_array_returns() -> None:
+    assert isinstance(molsymm.__version__, str) and molsymm.__version__ == "3.1.0"
     numbers, positions = _water()
     a = molsymm.analyze(numbers, positions)
     assert a.point_group == "C2v"
@@ -165,10 +166,18 @@ def test_wyckoff() -> None:
     # --8<-- [end:wyckoff]
     assert any(s.label == "1a" and s.degrees_of_freedom == 0 for s in sites)
     assert any(s.label == "6a" and s.multiplicity == 6 for s in sites)
+    _assert_f64(sites[0].projector, (3, 3))
+    assert sites[0].chamber.ndim == 2 and sites[0].chamber.shape[1] == 3
+    assert sites[0].chamber.dtype == np.float64
     assert len(plans) == 1
     assert a.point_group == "Oh"
     assert len(a.atomic_numbers) == 7
     assert len(frag.representatives) == 2
+    plan = molsymm.wyckoff_plan("Oh", ["1a", "6a"], [16, 9])
+    assert plan.point_group == "Oh" and plan.order == 48
+    assert len(plan.orbits) == 2 and plan.orbits[0].label == "1a"
+    built = plan.assemble(np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.56]], dtype=np.float64))
+    assert built.point_group == "Oh"
     p12 = molsymm.wyckoff_plans("Oh", 12)
     assert len(p12) >= 2
     try:
@@ -201,6 +210,7 @@ if __name__ == "__main__":
     test_symmetrize_method_and_module()
     test_displacements()
     test_fragmentation_and_assembly()
+    test_wyckoff()
     test_zmatrix()
     test_select_subgroup()
     print("python types ok")

@@ -6,90 +6,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
 #include <sstream>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace molsymm {
 namespace {
-
-void canonicalize_axis(Vec3& u) {
-  if (u.z() < -1e-12 || (std::abs(u.z()) < 1e-12 && u.y() < -1e-12) ||
-      (std::abs(u.z()) < 1e-12 && std::abs(u.y()) < 1e-12 && u.x() < 0)) {
-    u = -u;
-  }
-}
-
-struct AxisBucketKey {
-  std::int32_t ix = 0;
-  std::int32_t iy = 0;
-  std::int32_t iz = 0;
-  bool operator==(const AxisBucketKey& o) const { return ix == o.ix && iy == o.iy && iz == o.iz; }
-};
-
-struct AxisBucketHash {
-  std::size_t operator()(const AxisBucketKey& k) const {
-    return (static_cast<std::size_t>(static_cast<std::uint32_t>(k.ix)) * 73856093U) ^
-           (static_cast<std::size_t>(static_cast<std::uint32_t>(k.iy)) * 19349663U) ^
-           (static_cast<std::size_t>(static_cast<std::uint32_t>(k.iz)) * 83492791U);
-  }
-};
-
-AxisBucketKey axis_bucket(const Vec3& u, double inv_bin) {
-  return {static_cast<std::int32_t>(std::floor(u.x() * inv_bin + 0.5)),
-          static_cast<std::int32_t>(std::floor(u.y() * inv_bin + 0.5)),
-          static_cast<std::int32_t>(std::floor(u.z() * inv_bin + 0.5))};
-}
-
-struct AxisSet {
-  std::vector<Vec3> axes;
-  std::unordered_map<AxisBucketKey, std::vector<int>, AxisBucketHash> buckets;
-  double inv_bin;
-
-  explicit AxisSet(double angle_tol) : inv_bin(1.0 / std::max(angle_tol, 1e-4)) {}
-
-  void add(const Vec3& a, double angle_tol) {
-    if (a.norm() < 1e-10) {
-      return;
-    }
-    Vec3 u = a.normalized();
-    canonicalize_axis(u);
-    const AxisBucketKey key = axis_bucket(u, inv_bin);
-    for (int dx = -1; dx <= 1; ++dx) {
-      for (int dy = -1; dy <= 1; ++dy) {
-        for (int dz = -1; dz <= 1; ++dz) {
-          auto it = buckets.find({key.ix + dx, key.iy + dy, key.iz + dz});
-          if (it == buckets.end()) {
-            continue;
-          }
-          for (int idx : it->second) {
-            if (detail::parallel_axis(axes[static_cast<std::size_t>(idx)], u, angle_tol)) {
-              return;
-            }
-          }
-        }
-      }
-    }
-    buckets[key].push_back(static_cast<int>(axes.size()));
-    axes.push_back(u);
-  }
-};
-
-void add_unique_axis(std::vector<Vec3>& axes, const Vec3& a, double angle_tol) {
-  if (a.norm() < 1e-10) {
-    return;
-  }
-  Vec3 u = a.normalized();
-  canonicalize_axis(u);
-  for (const Vec3& existing : axes) {
-    if (detail::parallel_axis(existing, u, angle_tol)) {
-      return;
-    }
-  }
-  axes.push_back(u);
-}
 
 Operation make_cn(const Vec3& axis,
                   int n,
@@ -214,19 +136,268 @@ AxisOrder highest_order_on_axis(const std::vector<Atom>& atoms,
   return {best_n, std::move(best_image)};
 }
 
-std::vector<int> compose_perm(const std::vector<int>& p, int times) {
-  std::vector<int> out(p.size());
-  for (std::size_t i = 0; i < p.size(); ++i) {
-    out[i] = static_cast<int>(i);
+std::vector<int> step_perm(const std::vector<int>& cur, const std::vector<int>& gen) {
+  std::vector<int> next(cur.size());
+  for (std::size_t i = 0; i < cur.size(); ++i) {
+    next[i] = gen[static_cast<std::size_t>(cur[i])];
   }
-  for (int t = 0; t < times; ++t) {
-    std::vector<int> next(out.size());
-    for (std::size_t i = 0; i < out.size(); ++i) {
-      next[i] = p[static_cast<std::size_t>(out[i])];
+  return next;
+}
+
+bool orbit_spans_r3(const std::vector<Atom>& atoms, const std::vector<int>& orbit, double tol) {
+  int i0 = -1;
+  double rmax2 = tol * tol;
+  for (int idx : orbit) {
+    const double r2 = atoms[static_cast<std::size_t>(idx)].position.squaredNorm();
+    if (r2 > rmax2) {
+      rmax2 = r2;
+      i0 = idx;
     }
-    out.swap(next);
   }
-  return out;
+  if (i0 < 0) {
+    return false;
+  }
+  const Vec3 u0 = atoms[static_cast<std::size_t>(i0)].position.normalized();
+  int i1 = -1;
+  double nmax2 = tol * tol;
+  for (int idx : orbit) {
+    const double c2 = u0.cross(atoms[static_cast<std::size_t>(idx)].position).squaredNorm();
+    if (c2 > nmax2) {
+      nmax2 = c2;
+      i1 = idx;
+    }
+  }
+  if (i1 < 0) {
+    return false;
+  }
+  const Vec3 nrm = u0.cross(atoms[static_cast<std::size_t>(i1)].position).normalized();
+  return std::any_of(orbit.begin(), orbit.end(), [&](int idx) {
+    return std::abs(nrm.dot(atoms[static_cast<std::size_t>(idx)].position)) > tol;
+  });
+}
+
+std::vector<std::size_t> spanning_seed_indices(const std::vector<Atom>& atoms,
+                                               const std::vector<int>& orbit) {
+  const std::size_t m = orbit.size();
+  auto pos = [&](std::size_t k) -> const Vec3& {
+    return atoms[static_cast<std::size_t>(orbit[k])].position;
+  };
+  std::size_t s0 = 0;
+  double best0 = -1.0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const double d2 = pos(k).squaredNorm();
+    if (d2 > best0) {
+      best0 = d2;
+      s0 = k;
+    }
+  }
+  std::size_t s1 = s0;
+  double best1 = -1.0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const double d2 = (pos(k) - pos(s0)).squaredNorm();
+    if (d2 > best1) {
+      best1 = d2;
+      s1 = k;
+    }
+  }
+  Vec3 u01 = pos(s1) - pos(s0);
+  if (u01.squaredNorm() > 1e-24) {
+    u01.normalize();
+  }
+  std::size_t s2 = s1;
+  double best2 = -1.0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const double d2 = (pos(k) - pos(s0)).cross(u01).squaredNorm();
+    if (d2 > best2) {
+      best2 = d2;
+      s2 = k;
+    }
+  }
+  Vec3 n012 = (pos(s1) - pos(s0)).cross(pos(s2) - pos(s0));
+  if (n012.squaredNorm() > 1e-24) {
+    n012.normalize();
+  }
+  std::size_t s3 = s2;
+  double best3 = -1.0;
+  for (std::size_t k = 0; k < m; ++k) {
+    const double d = std::abs((pos(k) - pos(s0)).dot(n012));
+    if (d > best3) {
+      best3 = d;
+      s3 = k;
+    }
+  }
+  std::vector<std::size_t> seeds;
+  for (std::size_t s : {s0, s1, s2, s3}) {
+    if (std::find(seeds.begin(), seeds.end(), s) == seeds.end()) {
+      seeds.push_back(s);
+    }
+  }
+  return seeds;
+}
+
+Vec3 sign_principal_axis(Vec3 v) {
+  if (v.norm() < 1e-15) {
+    return Vec3::UnitZ();
+  }
+  v.normalize();
+  int best = 0;
+  for (int i = 1; i < 3; ++i) {
+    if (std::abs(v(i)) > std::abs(v(best)) + 1e-15) {
+      best = i;
+    }
+  }
+  if (v(best) < 0.0) {
+    v = -v;
+  }
+  return v;
+}
+
+struct OpSummary {
+  bool has_inversion = false;
+  bool has_sigma_h = false;
+  bool has_sigma_v = false;
+  int highest_cn = 1;
+  int n_perp_c2 = 0;
+  int n_c3 = 0;
+  int n_c4 = 0;
+  int n_c5 = 0;
+  Vec3 primary_axis = Vec3::UnitZ();
+  std::vector<Vec3> c2_axes;
+};
+
+OpSummary summarize_operations(const std::vector<Operation>& ops, double angle_tol) {
+  OpSummary s;
+  detail::AxisSet c2(angle_tol);
+  detail::AxisSet c3(angle_tol);
+  detail::AxisSet c4(angle_tol);
+  detail::AxisSet c5(angle_tol);
+  for (const Operation& op : ops) {
+    if (op.kind == OperationKind::Inversion) {
+      s.has_inversion = true;
+      continue;
+    }
+    if (op.kind != OperationKind::ProperRotation) {
+      continue;
+    }
+    if (op.order > s.highest_cn) {
+      s.highest_cn = op.order;
+      s.primary_axis = op.axis.normalized();
+    }
+    if (detail::is_half_turn_rotation(op)) {
+      c2.add(op.axis);
+    }
+    if (op.order == 3) {
+      c3.add(op.axis);
+    } else if (op.order == 4 && !detail::is_half_turn_rotation(op)) {
+      c4.add(op.axis);
+    } else if (op.order == 5) {
+      c5.add(op.axis);
+    }
+  }
+  s.n_c3 = static_cast<int>(c3.axes.size());
+  s.n_c4 = static_cast<int>(c4.axes.size());
+  s.n_c5 = static_cast<int>(c5.axes.size());
+  for (const Vec3& ax : c2.axes) {
+    if (std::abs(ax.dot(s.primary_axis)) < 0.2) {
+      ++s.n_perp_c2;
+    }
+  }
+  for (const Operation& op : ops) {
+    if (op.kind != OperationKind::Reflection || op.axis.squaredNorm() < 1e-24) {
+      continue;
+    }
+    if (std::abs(op.axis.normalized().dot(s.primary_axis)) > 0.9) {
+      s.has_sigma_h = true;
+    } else {
+      s.has_sigma_v = true;
+    }
+  }
+  s.c2_axes = std::move(c2.axes);
+  return s;
+}
+
+Vec3 pick_secondary_in_plane(const std::vector<Operation>& ops,
+                             const Vec3& primary,
+                             const Vec3& preferred_x) {
+  Vec3 best = Vec3::Zero();
+  double best_score = -1.0;
+  auto consider = [&](Vec3 cand) {
+    cand = cand - cand.dot(primary) * primary;
+    if (cand.norm() < 1e-8) {
+      return;
+    }
+    cand.normalize();
+    if (cand.dot(preferred_x) < 0.0) {
+      cand = -cand;
+    }
+    const double score = cand.dot(preferred_x);
+    if (score > best_score) {
+      best_score = score;
+      best = cand;
+    }
+  };
+  for (const Operation& op : ops) {
+    if (op.kind == OperationKind::ProperRotation && op.order == 2 &&
+        std::abs(op.axis.normalized().dot(primary)) < 0.2) {
+      consider(op.axis.normalized());
+    }
+  }
+  if (best_score >= 0.0) {
+    return best;
+  }
+  for (const Operation& op : ops) {
+    if (op.kind == OperationKind::Reflection && std::abs(op.axis.normalized().dot(primary)) < 0.2) {
+      consider(op.axis.cross(primary));
+    }
+  }
+  if (best_score >= 0.0) {
+    return best;
+  }
+  Vec3 fallback = preferred_x - preferred_x.dot(primary) * primary;
+  if (fallback.norm() < 1e-8) {
+    fallback = (std::abs(primary.x()) < 0.9) ? Vec3::UnitX() : Vec3::UnitY();
+    fallback = fallback - fallback.dot(primary) * primary;
+  }
+  return fallback.normalized();
+}
+
+Vec3 pick_spherical_primary(const std::vector<Operation>& ops,
+                            const Vec3& input_z,
+                            const Vec3& input_x) {
+  int best_n = 1;
+  for (const Operation& op : ops) {
+    if (op.kind == OperationKind::ProperRotation && op.order > best_n) {
+      best_n = op.order;
+    }
+  }
+  Vec3 best = Vec3::UnitZ();
+  double best_abs = -1.0;
+  double best_signed = 0.0;
+  double best_abs_x = -1.0;
+  for (const Operation& op : ops) {
+    if (op.kind != OperationKind::ProperRotation || op.order != best_n) {
+      continue;
+    }
+    Vec3 a = op.axis.normalized();
+    double oz = a.dot(input_z);
+    if (oz < 0.0) {
+      a = -a;
+      oz = -oz;
+    }
+    const double abs_z = std::abs(a.dot(input_z));
+    const double abs_x = std::abs(a.dot(input_x));
+    const bool better = abs_z > best_abs + 1e-12 ||
+                        (std::abs(abs_z - best_abs) <= 1e-12 &&
+                         (oz > best_signed + 1e-12 ||
+                          (std::abs(oz - best_signed) <= 1e-12 && abs_x > best_abs_x + 1e-12)));
+    if (better) {
+      best_abs = abs_z;
+      best_signed = oz;
+      best_abs_x = abs_x;
+      best = a;
+    }
+  }
+  return best;
 }
 
 } // namespace
@@ -329,6 +500,24 @@ std::string classify_point_group(const std::vector<Operation>& ops,
   return "C1";
 }
 
+std::string classify_operations(const std::vector<Operation>& ops,
+                                bool linear,
+                                bool spherical_top,
+                                double angle_tol) {
+  const OpSummary s = summarize_operations(ops, angle_tol);
+  return classify_point_group(ops,
+                              linear,
+                              s.has_inversion,
+                              s.has_sigma_h,
+                              s.has_sigma_v,
+                              s.highest_cn,
+                              s.n_perp_c2,
+                              s.n_c3,
+                              s.n_c4,
+                              s.n_c5,
+                              spherical_top || s.n_c3 >= 4);
+}
+
 int symmetry_number_for(const std::string& name, int n) {
   if (name == "C1" || name == "Cs" || name == "Ci" || name == "Cinfv" || name == "Kh") {
     return 1;
@@ -355,139 +544,6 @@ int symmetry_number_for(const std::string& name, int n) {
     return std::max(n, 1);
   }
   return 1;
-}
-
-static Vec3 sign_principal_axis(Vec3 v) {
-  if (v.norm() < 1e-15) {
-    return Vec3::UnitZ();
-  }
-  v.normalize();
-  int best = 0;
-  for (int i = 1; i < 3; ++i) {
-    if (std::abs(v(i)) > std::abs(v(best)) + 1e-15) {
-      best = i;
-    }
-  }
-  if (v(best) < 0.0) {
-    v = -v;
-  }
-  return v;
-}
-
-static void apply_orientation(Molecule& mol, std::vector<Operation>& ops, const Mat3& R) {
-  for (Atom& a : mol.atoms) {
-    a.position = R * a.position;
-  }
-  for (Operation& op : ops) {
-    op.matrix = R * op.matrix * R.transpose();
-    op.axis = R * op.axis;
-    if (op.axis.norm() > 1e-12) {
-      op.axis.normalize();
-    }
-  }
-}
-
-static Mat3 basis_from_z_and_secondary(Vec3 z, Vec3 secondary) {
-  z.normalize();
-  Vec3 y = z.cross(secondary);
-  if (y.norm() < 1e-8) {
-    secondary = (std::abs(z.x()) < 0.9) ? Vec3::UnitX() : Vec3::UnitY();
-    y = z.cross(secondary);
-  }
-  y.normalize();
-  Vec3 x = y.cross(z);
-  Mat3 R;
-  R.row(0) = x.transpose();
-  R.row(1) = y.transpose();
-  R.row(2) = z.transpose();
-  if (R.determinant() < 0.0) {
-    R.row(1) *= -1.0;
-  }
-  return R;
-}
-
-static Vec3 pick_secondary_in_plane(const std::vector<Operation>& ops,
-                                    const Vec3& primary,
-                                    const Vec3& preferred_x) {
-  Vec3 best = Vec3::Zero();
-  double best_score = -1.0;
-  auto consider = [&](Vec3 cand) {
-    cand = cand - cand.dot(primary) * primary;
-    if (cand.norm() < 1e-8) {
-      return;
-    }
-    cand.normalize();
-    if (cand.dot(preferred_x) < 0.0) {
-      cand = -cand;
-    }
-    const double score = cand.dot(preferred_x);
-    if (score > best_score) {
-      best_score = score;
-      best = cand;
-    }
-  };
-  for (const Operation& op : ops) {
-    if (op.kind == OperationKind::ProperRotation && op.order == 2 &&
-        std::abs(op.axis.normalized().dot(primary)) < 0.2) {
-      consider(op.axis.normalized());
-    }
-  }
-  if (best_score >= 0.0) {
-    return best;
-  }
-  for (const Operation& op : ops) {
-    if (op.kind == OperationKind::Reflection && std::abs(op.axis.normalized().dot(primary)) < 0.2) {
-      consider(op.axis.cross(primary));
-    }
-  }
-  if (best_score >= 0.0) {
-    return best;
-  }
-  Vec3 fallback = preferred_x - preferred_x.dot(primary) * primary;
-  if (fallback.norm() < 1e-8) {
-    fallback = (std::abs(primary.x()) < 0.9) ? Vec3::UnitX() : Vec3::UnitY();
-    fallback = fallback - fallback.dot(primary) * primary;
-  }
-  return fallback.normalized();
-}
-
-static Vec3 pick_spherical_primary(const std::vector<Operation>& ops,
-                                   const Vec3& input_z,
-                                   const Vec3& input_x) {
-  int best_n = 1;
-  for (const Operation& op : ops) {
-    if (op.kind == OperationKind::ProperRotation && op.order > best_n) {
-      best_n = op.order;
-    }
-  }
-  Vec3 best = Vec3::UnitZ();
-  double best_abs = -1.0;
-  double best_signed = 0.0;
-  double best_abs_x = -1.0;
-  for (const Operation& op : ops) {
-    if (op.kind != OperationKind::ProperRotation || op.order != best_n) {
-      continue;
-    }
-    Vec3 a = op.axis.normalized();
-    double oz = a.dot(input_z);
-    if (oz < 0.0) {
-      a = -a;
-      oz = -oz;
-    }
-    const double abs_z = std::abs(a.dot(input_z));
-    const double abs_x = std::abs(a.dot(input_x));
-    const bool better = abs_z > best_abs + 1e-12 ||
-                        (std::abs(abs_z - best_abs) <= 1e-12 &&
-                         (oz > best_signed + 1e-12 ||
-                          (std::abs(oz - best_signed) <= 1e-12 && abs_x > best_abs_x + 1e-12)));
-    if (better) {
-      best_abs = abs_z;
-      best_signed = oz;
-      best_abs_x = abs_x;
-      best = a;
-    }
-  }
-  return best;
 }
 
 void align_to_frame(Molecule& mol,
@@ -572,7 +628,7 @@ void align_to_frame(Molecule& mol,
 
   Mat3 R = basis_from_z_and_secondary(z_axis, secondary);
   orientation = R;
-  apply_orientation(mol, ops, R);
+  transform_frame(mol, ops, R);
 }
 
 } // namespace detail
@@ -580,6 +636,16 @@ void align_to_frame(Molecule& mol,
 Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   if (molecule.size() == 0) {
     throw Error("molecule has no atoms");
+  }
+  if (!std::isfinite(tol.primary) || tol.primary <= 0.0 || !std::isfinite(tol.angle) ||
+      tol.angle < 0.0 || !std::isfinite(tol.inertia) || tol.inertia < 0.0 ||
+      tol.max_axis_order < 1 || tol.max_group_order < 1) {
+    throw Error("invalid symmetry tolerances");
+  }
+  for (const Atom& a : molecule.atoms) {
+    if (!a.position.allFinite() || !std::isfinite(a.mass)) {
+      throw Error("non-finite atom coordinates or mass");
+    }
   }
 
   Analysis result;
@@ -618,7 +684,7 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   Vec3 sevals = Vec3::Zero();
   for (int i = 0; i < 3; ++i) {
     sevals(i) = evals(order[static_cast<std::size_t>(i)]);
-    sorted.col(i) = detail::sign_principal_axis(evecs.col(order[static_cast<std::size_t>(i)]));
+    sorted.col(i) = sign_principal_axis(evecs.col(order[static_cast<std::size_t>(i)]));
   }
   if (sorted.determinant() < 0) {
     sorted.col(1) *= -1;
@@ -665,35 +731,72 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
     }
   }
 
-  AxisSet axis_set(tol.angle);
-  axis_set.add(Vec3::UnitX(), tol.angle);
-  axis_set.add(Vec3::UnitY(), tol.angle);
-  axis_set.add(Vec3::UnitZ(), tol.angle);
+  detail::AxisSet axis_set(tol.angle);
+  axis_set.add(Vec3::UnitX());
+  axis_set.add(Vec3::UnitY());
+  axis_set.add(Vec3::UnitZ());
+
+  constexpr std::size_t kFullPairsLimit = 120;
+  std::size_t chosen_large_eq = result.equivalence_sets.size();
+  auto chosen_large_size = static_cast<std::size_t>(-1);
+  for (std::size_t eq_idx = 0; eq_idx < result.equivalence_sets.size(); ++eq_idx) {
+    const auto& orbit = result.equivalence_sets[eq_idx].atoms;
+    if (orbit.size() > kFullPairsLimit && orbit.size() < chosen_large_size &&
+        orbit_spans_r3(mol.atoms, orbit, tol.primary)) {
+      chosen_large_size = orbit.size();
+      chosen_large_eq = eq_idx;
+    }
+  }
+
+  auto for_each_candidate_pair = [&](auto&& fn) {
+    for (std::size_t eq_idx = 0; eq_idx < result.equivalence_sets.size(); ++eq_idx) {
+      const auto& orbit = result.equivalence_sets[eq_idx].atoms;
+      if (orbit.size() <= kFullPairsLimit) {
+        for (std::size_t i = 0; i < orbit.size(); ++i) {
+          const Vec3& pi = mol.atoms[static_cast<std::size_t>(orbit[i])].position;
+          for (std::size_t j = i + 1; j < orbit.size(); ++j) {
+            fn(pi, mol.atoms[static_cast<std::size_t>(orbit[j])].position);
+          }
+        }
+      } else if (eq_idx == chosen_large_eq || chosen_large_eq == result.equivalence_sets.size()) {
+        const auto seeds = spanning_seed_indices(mol.atoms, orbit);
+        for (std::size_t s : seeds) {
+          const Vec3& pi = mol.atoms[static_cast<std::size_t>(orbit[s])].position;
+          for (std::size_t j = 0; j < orbit.size(); ++j) {
+            if (j != s) {
+              fn(pi, mol.atoms[static_cast<std::size_t>(orbit[j])].position);
+            }
+          }
+        }
+      }
+    }
+  };
 
   for (const EquivalenceSet& eq_set : result.equivalence_sets) {
-    for (std::size_t i = 0; i < eq_set.atoms.size(); ++i) {
-      const Vec3& pi = mol.atoms[static_cast<std::size_t>(eq_set.atoms[i])].position;
+    for (int atom_idx : eq_set.atoms) {
+      const Vec3& pi = mol.atoms[static_cast<std::size_t>(atom_idx)].position;
       if (pi.norm() > tol.primary) {
-        axis_set.add(pi, tol.angle);
-      }
-      for (std::size_t j = i + 1; j < eq_set.atoms.size(); ++j) {
-        const Vec3& pj = mol.atoms[static_cast<std::size_t>(eq_set.atoms[j])].position;
-        axis_set.add(pi + pj, tol.angle);
-        axis_set.add(pi.cross(pj), tol.angle);
-        axis_set.add(pj - pi, tol.angle);
+        axis_set.add(pi);
       }
     }
   }
+  for_each_candidate_pair([&](const Vec3& pi, const Vec3& pj) {
+    axis_set.add(pi + pj);
+    axis_set.add(pi.cross(pj));
+    axis_set.add(pj - pi);
+  });
   // T/Th/O: C3 axes are body diagonals of the C2 (inertia) frame. Atom/pair
   // heuristics miss them when no atom lies on a C3 (e.g. hexaaqua Th).
   if (spherical) {
     for (int sx : {-1, 1}) {
       for (int sy : {-1, 1}) {
-        axis_set.add(Vec3(static_cast<double>(sx), static_cast<double>(sy), 1.0), tol.angle);
+        axis_set.add(Vec3(static_cast<double>(sx), static_cast<double>(sy), 1.0));
       }
     }
   }
   const std::vector<Vec3>& axes = axis_set.axes;
+
+  const int max_possible_n = std::min(tol.max_axis_order, std::max(by_z.max_bucket_size, 1));
 
   if (result.linear) {
     Operation c2 = make_cn(Vec3::UnitX(), 2, 1, mol.atoms, by_z, tol.primary);
@@ -710,9 +813,10 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
     }
   } else {
     for (const Vec3& axis : axes) {
-      AxisOrder ao = highest_order_on_axis(mol.atoms, by_z, axis, tol.max_axis_order, tol.primary);
+      AxisOrder ao = highest_order_on_axis(mol.atoms, by_z, axis, max_possible_n, tol.primary);
       if (ao.n >= 2) {
         const std::vector<int> gen_image = ao.image;
+        std::vector<int> cur_image = gen_image;
         for (int k = 1; k < ao.n; ++k) {
           Operation op;
           op.kind = OperationKind::ProperRotation;
@@ -720,123 +824,68 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
           op.power = k;
           op.axis = axis.normalized();
           op.matrix = detail::rotation_matrix(op.axis, 2.0 * detail::kPi * k / ao.n);
-          if (k == 1) {
-            op.image = gen_image;
-          } else {
-            op.image = compose_perm(gen_image, k);
+          if (k > 1) {
+            cur_image = step_perm(cur_image, gen_image);
           }
+          op.image = cur_image;
           ops.push_back(std::move(op));
         }
-        for (int sn = 4; sn <= 2 * ao.n; sn += 2) {
-          Operation op = make_sn(axis, sn, 1, mol.atoms, by_z, tol.primary);
-          if (!op.image.empty()) {
-            ops.push_back(op);
-          }
+        Operation sn_op = make_sn(axis, 2 * ao.n, 1, mol.atoms, by_z, tol.primary);
+        if (!sn_op.image.empty()) {
+          ops.push_back(std::move(sn_op));
         }
       }
       Operation sig = make_sigma(axis, PlaneKind::None, mol.atoms, by_z, tol.primary);
       if (!sig.image.empty()) {
-        ops.push_back(sig);
+        ops.push_back(std::move(sig));
       }
     }
 
     constexpr double kPairSigmaAngle = 1e-6;
-    for (const EquivalenceSet& eq_set : result.equivalence_sets) {
-      for (std::size_t i = 0; i < eq_set.atoms.size(); ++i) {
-        for (std::size_t j = i + 1; j < eq_set.atoms.size(); ++j) {
-          const Vec3& pi = mol.atoms[static_cast<std::size_t>(eq_set.atoms[i])].position;
-          const Vec3& pj = mol.atoms[static_cast<std::size_t>(eq_set.atoms[j])].position;
-          Vec3 nrm = (pi - pj);
-          if (nrm.norm() < tol.primary) {
-            continue;
-          }
-          bool already = false;
-          for (const Vec3& ax : axes) {
-            if (detail::parallel_axis(ax, nrm, kPairSigmaAngle)) {
-              already = true;
-              break;
-            }
-          }
-          if (already) {
-            continue;
-          }
-          Operation sig = make_sigma(nrm, PlaneKind::None, mol.atoms, by_z, tol.primary);
-          if (!sig.image.empty()) {
-            ops.push_back(sig);
-          }
-        }
-      }
+    detail::AxisSet pair_normals(kPairSigmaAngle);
+    for (const Vec3& ax : axes) {
+      pair_normals.add(ax);
     }
+    const double primary2 = tol.primary * tol.primary;
+    for_each_candidate_pair([&](const Vec3& pi, const Vec3& pj) {
+      const Vec3 nrm = pi - pj;
+      if (nrm.squaredNorm() < primary2 || !pair_normals.try_add(nrm)) {
+        return;
+      }
+      Operation sig = make_sigma(nrm, PlaneKind::None, mol.atoms, by_z, tol.primary);
+      if (!sig.image.empty()) {
+        ops.push_back(std::move(sig));
+      }
+    });
   }
 
   const double mat_tol = detail::matrix_tol_from_angle(tol.angle);
   detail::dedupe_operations(ops, mat_tol);
 
   if (!result.linear) {
-    detail::close_group(ops, mol.atoms, tol.primary, mat_tol, tol.max_group_order);
+    detail::close_group(ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order);
   }
 
-  bool has_inversion = false;
-  bool has_sigma_h = false;
-  bool has_sigma_v = false;
-  int highest_cn = 1;
-  Vec3 primary_axis = Vec3::UnitZ();
-  std::vector<Vec3> c2_axes;
-  std::vector<Vec3> c3a;
-  std::vector<Vec3> c4a;
-  std::vector<Vec3> c5a;
-
-  auto recount_axes = [&]() {
-    has_inversion = false;
-    highest_cn = 1;
-    primary_axis = Vec3::UnitZ();
-    c2_axes.clear();
-    c3a.clear();
-    c4a.clear();
-    c5a.clear();
-    for (Operation& op : ops) {
-      if (op.kind == OperationKind::Inversion) {
-        has_inversion = true;
-      }
-      if (op.kind != OperationKind::ProperRotation) {
-        continue;
-      }
-      if (op.order > highest_cn) {
-        highest_cn = op.order;
-        primary_axis = op.axis.normalized();
-      }
-      if (op.order == 2) {
-        add_unique_axis(c2_axes, op.axis, tol.angle);
-      } else if (op.order == 3) {
-        add_unique_axis(c3a, op.axis, tol.angle);
-      } else if (op.order == 4) {
-        add_unique_axis(c4a, op.axis, tol.angle);
-      } else if (op.order == 5) {
-        add_unique_axis(c5a, op.axis, tol.angle);
-      }
-    }
-  };
-  recount_axes();
+  OpSummary summary = summarize_operations(ops, tol.angle);
 
   // If three mutually perpendicular C2s are known but C3s are missing, seed
   // body diagonals of that C2 frame (inertia-frame seeding may be misaligned).
-  if (c3a.size() < 4 && c2_axes.size() >= 3) {
-    Vec3 x = c2_axes[0].normalized();
-    Vec3 y;
+  if (summary.n_c3 < 4 && summary.c2_axes.size() >= 3) {
+    Vec3 x = summary.c2_axes[0].normalized();
+    Vec3 y = Vec3::Zero();
     bool found_y = false;
-    for (std::size_t i = 1; i < c2_axes.size(); ++i) {
-      if (std::abs(c2_axes[i].normalized().dot(x)) < 0.2) {
-        y = c2_axes[i].normalized();
+    for (std::size_t i = 1; i < summary.c2_axes.size(); ++i) {
+      if (std::abs(summary.c2_axes[i].normalized().dot(x)) < 0.2) {
+        y = summary.c2_axes[i].normalized();
         found_y = true;
         break;
       }
     }
     if (found_y) {
       Vec3 z = x.cross(y).normalized();
-      // Prefer a third C2 near z when available.
-      for (std::size_t i = 1; i < c2_axes.size(); ++i) {
-        if (std::abs(c2_axes[i].normalized().dot(z)) > 0.9) {
-          z = c2_axes[i].normalized();
+      for (std::size_t i = 1; i < summary.c2_axes.size(); ++i) {
+        if (std::abs(summary.c2_axes[i].normalized().dot(z)) > 0.9) {
+          z = summary.c2_axes[i].normalized();
           y = z.cross(x).normalized();
           break;
         }
@@ -846,11 +895,11 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
         for (int sy : {-1, 1}) {
           const Vec3 diag =
               (static_cast<double>(sx) * x + static_cast<double>(sy) * y + z).normalized();
-          AxisOrder ao =
-              highest_order_on_axis(mol.atoms, by_z, diag, tol.max_axis_order, tol.primary);
+          AxisOrder ao = highest_order_on_axis(mol.atoms, by_z, diag, max_possible_n, tol.primary);
           if (ao.n < 3) {
             continue;
           }
+          std::vector<int> cur_image = ao.image;
           for (int k = 1; k < ao.n; ++k) {
             Operation op;
             op.kind = OperationKind::ProperRotation;
@@ -858,7 +907,10 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
             op.power = k;
             op.axis = diag;
             op.matrix = detail::rotation_matrix(diag, 2.0 * detail::kPi * k / ao.n);
-            op.image = (k == 1) ? ao.image : compose_perm(ao.image, k);
+            if (k > 1) {
+              cur_image = step_perm(cur_image, ao.image);
+            }
+            op.image = cur_image;
             ops.push_back(std::move(op));
             added = true;
           }
@@ -866,55 +918,27 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
       }
       if (added) {
         detail::dedupe_operations(ops, mat_tol);
-        detail::close_group(ops, mol.atoms, tol.primary, mat_tol, tol.max_group_order);
-        recount_axes();
+        detail::close_group(ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order);
+        summary = summarize_operations(ops, tol.angle);
       }
-    }
-  }
-
-  const int n_c3 = static_cast<int>(c3a.size());
-  const int n_c4 = static_cast<int>(c4a.size());
-  const int n_c5 = static_cast<int>(c5a.size());
-
-  int n_perp_c2 = 0;
-  for (const Vec3& ax : c2_axes) {
-    if (std::abs(ax.dot(primary_axis)) < 0.2) {
-      ++n_perp_c2;
-    }
-  }
-
-  for (Operation& op : ops) {
-    if (op.kind != OperationKind::Reflection) {
-      continue;
-    }
-    const double d = std::abs(op.axis.normalized().dot(primary_axis));
-    if (d > 0.9) {
-      op.plane = PlaneKind::Horizontal;
-      has_sigma_h = true;
-    } else if (d < 0.2) {
-      op.plane = PlaneKind::Vertical;
-      has_sigma_v = true;
-    } else {
-      op.plane = PlaneKind::Dihedral;
-      has_sigma_v = true;
     }
   }
 
   result.point_group = detail::classify_point_group(ops,
                                                     result.linear,
-                                                    has_inversion,
-                                                    has_sigma_h,
-                                                    has_sigma_v,
-                                                    highest_cn,
-                                                    n_perp_c2,
-                                                    n_c3,
-                                                    n_c4,
-                                                    n_c5,
+                                                    summary.has_inversion,
+                                                    summary.has_sigma_h,
+                                                    summary.has_sigma_v,
+                                                    summary.highest_cn,
+                                                    summary.n_perp_c2,
+                                                    summary.n_c3,
+                                                    summary.n_c4,
+                                                    summary.n_c5,
                                                     spherical);
 
   int n_group = detail::parse_n(result.point_group);
   if (n_group == 0) {
-    n_group = highest_cn;
+    n_group = summary.highest_cn;
   }
 
   Mat3 extra = Mat3::Identity();
@@ -929,51 +953,13 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
                          input_x_in_frame,
                          input_z_in_frame);
 
-  {
-    const bool even_axial = n_group >= 2 && (n_group % 2 == 0) && !result.point_group.empty() &&
-                            (result.point_group[0] == 'C' || result.point_group[0] == 'D') &&
-                            (result.point_group.back() == 'v' || result.point_group.back() == 'h');
-    for (Operation& op : ops) {
-      if (op.kind != OperationKind::Reflection || op.axis.norm() < 1e-12) {
-        continue;
-      }
-      const Vec3 nrm = op.axis.normalized();
-      const double dz = std::abs(nrm.dot(Vec3::UnitZ()));
-      if (dz > 0.9) {
-        op.plane = PlaneKind::Horizontal;
-      } else if (dz < 0.2) {
-        op.plane =
-            (!even_axial || std::abs(nrm.dot(Vec3::UnitX())) >= std::abs(nrm.dot(Vec3::UnitY())))
-                ? PlaneKind::Vertical
-                : PlaneKind::Dihedral;
-      } else {
-        op.plane = PlaneKind::Dihedral;
-      }
-    }
-  }
+  detail::tag_reflection_planes(ops, result.point_group, n_group);
 
   result.orientation = extra * to_frame;
   result.molecule = std::move(mol);
   result.operations = std::move(ops);
-  result.infinite =
-      result.point_group == "Cinfv" || result.point_group == "Dinfh" || result.point_group == "Kh";
-  result.order = result.infinite ? 0 : static_cast<int>(result.operations.size());
-  result.symmetry_number = detail::symmetry_number_for(result.point_group, n_group);
-
   result.matrix_tol = mat_tol;
-  if (!result.infinite) {
-    detail::assign_conjugacy_classes(result.operations, mat_tol);
-  }
-
-  if (!result.infinite && !result.operations.empty()) {
-    result.equivalence_sets =
-        detail::orbits_from_operations(result.operations, result.molecule.size());
-  }
-
-  result.character_table =
-      detail::build_character_table(result.point_group, n_group, result.operations);
-  result.subgroups = detail::constructive_subgroups(result.point_group, n_group);
-
+  detail::populate_group_metadata(result, n_group);
   result.rmsd = result.symmetrize();
 
   return result;

@@ -30,27 +30,37 @@ std::vector<const Operation*> stabilizer(const Analysis& analysis, int atom) {
 std::vector<Vec3> site_unique_directions(const Analysis& analysis, int atom) {
   const Vec3 pos = analysis.molecule.atoms[static_cast<std::size_t>(atom)].position;
   auto stab = stabilizer(analysis, atom);
+  const double sub_tol = std::clamp(analysis.matrix_tol, 1e-4, 5e-2);
+
+  auto op_rank = [](OperationKind kind) {
+    if (kind == OperationKind::ProperRotation) {
+      return 2;
+    }
+    if (kind == OperationKind::Reflection) {
+      return 1;
+    }
+    return 0;
+  };
+  std::vector<const Operation*> sorted_stab = stab;
+  std::sort(
+      sorted_stab.begin(), sorted_stab.end(), [&](const Operation* lhs, const Operation* rhs) {
+        const int lp = op_rank(lhs->kind);
+        const int rp = op_rank(rhs->kind);
+        return (lp != rp) ? (lp > rp) : (lhs->order > rhs->order);
+      });
 
   std::vector<Vec3> candidates;
   if (pos.norm() > 1e-8) {
-    const Vec3 radial = pos.normalized();
-    candidates.push_back(radial);
-    candidates.emplace_back(Vec3::UnitX());
-    candidates.emplace_back(Vec3::UnitY());
-    candidates.emplace_back(Vec3::UnitZ());
-    for (int c = 0; c < 3; ++c) {
-      Vec3 axis = Vec3::Zero();
-      axis(c) = 1.0;
-      Vec3 perp = radial.cross(axis);
-      if (perp.norm() > 1e-8) {
-        candidates.push_back(perp.normalized());
-      }
-    }
-  } else {
-    candidates.emplace_back(Vec3::UnitX());
-    candidates.emplace_back(Vec3::UnitY());
-    candidates.emplace_back(Vec3::UnitZ());
+    candidates.emplace_back(pos.normalized());
   }
+  for (const Operation* op : sorted_stab) {
+    if (op->axis.norm() > 1e-8) {
+      candidates.emplace_back(op->axis.normalized());
+    }
+  }
+  candidates.emplace_back(Vec3::UnitZ());
+  candidates.emplace_back(Vec3::UnitX());
+  candidates.emplace_back(Vec3::UnitY());
 
   auto residual = [](Vec3 v, const std::vector<Vec3>& basis) {
     for (const Vec3& b : basis) {
@@ -60,52 +70,83 @@ std::vector<Vec3> site_unique_directions(const Analysis& analysis, int atom) {
   };
   auto append_ortho = [&](std::vector<Vec3>& basis, const Vec3& v) {
     const Vec3 r = residual(v, basis);
-    if (r.norm() > 1e-8) {
+    if (r.norm() > sub_tol) {
       basis.push_back(r.normalized());
     }
   };
 
   std::vector<Vec3> used_basis;
   std::vector<Vec3> unique;
-  for (Vec3 cand : candidates) {
-    if (cand.norm() < 1e-10) {
-      continue;
-    }
-    cand.normalize();
-    if (residual(cand, used_basis).norm() < 1e-8) {
-      continue;
-    }
-
-    // Invariant subspace = span{ R_g cand }
-    std::vector<Vec3> subspace;
-    for (const Operation* op : stab) {
-      Vec3 v = op->matrix * cand;
-      if (v.norm() < 1e-10) {
+  // Claim 1-D stabilizer-invariant subspaces before 2-D/3-D irreps so an oblique candidate
+  // never merges two 1-D irreps.
+  for (int pass = 0; pass < 2 && used_basis.size() < 3; ++pass) {
+    const bool only_1d = (pass == 0);
+    for (const Vec3& raw_cand : candidates) {
+      Vec3 cand = residual(raw_cand, used_basis);
+      if (cand.norm() <= sub_tol) {
         continue;
       }
-      v.normalize();
-      append_ortho(subspace, v);
-    }
-    if (subspace.empty()) {
-      subspace.push_back(cand);
-    }
+      cand.normalize();
 
-    Vec3 rep = subspace.front();
-    detail::canonicalize_direction(rep);
-    unique.push_back(rep);
-    for (const Vec3& b : subspace) {
-      append_ortho(used_basis, b);
-    }
-    if (used_basis.size() >= 3) {
-      break;
+      std::vector<Vec3> subspace;
+      for (const Operation* op : stab) {
+        Vec3 v = residual(op->matrix * cand, used_basis);
+        if (v.norm() <= sub_tol) {
+          continue;
+        }
+        v.normalize();
+        append_ortho(subspace, v);
+      }
+      if (subspace.empty()) {
+        subspace.push_back(cand);
+      }
+      if (only_1d && subspace.size() != 1) {
+        continue;
+      }
+
+      Vec3 rep = subspace.front();
+      detail::canonicalize_direction(rep);
+      unique.push_back(rep);
+      for (const Vec3& b : subspace) {
+        append_ortho(used_basis, b);
+      }
+      if (used_basis.size() >= 3) {
+        break;
+      }
     }
   }
   return unique;
 }
 
+Eigen::VectorXd rotate_vec3n(const Eigen::VectorXd& v, const Mat3& R) {
+  const Eigen::Index n = v.size() / 3;
+  Eigen::VectorXd out(v.size());
+  Eigen::Map<const Eigen::Matrix<double, 3, Eigen::Dynamic>> in_map(v.data(), 3, n);
+  Eigen::Map<Eigen::Matrix<double, 3, Eigen::Dynamic>> out_map(out.data(), 3, n);
+  out_map.noalias() = R * in_map;
+  return out;
+}
+
+Eigen::MatrixXd rotate_mat3n(const Eigen::MatrixXd& H, const Mat3& R) {
+  const Eigen::Index n = H.rows() / 3;
+  const Mat3 Rt = R.transpose();
+  Eigen::MatrixXd out(H.rows(), H.cols());
+  Eigen::Matrix<double, 3, Eigen::Dynamic> strip(3, H.cols());
+  for (Eigen::Index i = 0; i < n; ++i) {
+    strip.noalias() = R * H.middleRows<3>(3 * i);
+    for (Eigen::Index j = 0; j < n; ++j) {
+      out.block<3, 3>(3 * i, 3 * j).noalias() = strip.middleCols<3>(3 * j) * Rt;
+    }
+  }
+  return out;
+}
+
 std::string preserved_subgroup_of(const Analysis& analysis, int atom, const Vec3& dir) {
+  if (analysis.point_group == "C1" || dir.squaredNorm() < 1e-24) {
+    return analysis.point_group;
+  }
+  const Vec3 u = dir.normalized();
   bool has_sigma = false;
-  bool has_inv = false;
   int max_cn = 1;
   for (const Operation& op : analysis.operations) {
     if (op.kind == OperationKind::Identity) {
@@ -117,28 +158,15 @@ std::string preserved_subgroup_of(const Analysis& analysis, int atom, const Vec3
     if (op.image[static_cast<std::size_t>(atom)] != atom) {
       continue;
     }
-    Vec3 Rd = op.matrix * dir;
-    if (!dirs_same_orbit(Rd.normalized(), dir, 1e-6)) {
+    const Vec3 Rd = op.matrix * u;
+    if ((Rd - u).norm() > 1e-6) {
       continue;
     }
     if (op.kind == OperationKind::Reflection) {
       has_sigma = true;
-    }
-    if (op.kind == OperationKind::Inversion) {
-      has_inv = true;
-    }
-    if (op.kind == OperationKind::ProperRotation) {
+    } else if (op.kind == OperationKind::ProperRotation) {
       max_cn = std::max(max_cn, op.order);
     }
-  }
-  if (analysis.point_group == "C1") {
-    return "C1";
-  }
-  if (has_inv && has_sigma) {
-    return "C2h";
-  }
-  if (has_inv) {
-    return "Ci";
   }
   if (has_sigma && max_cn >= 2) {
     return "C" + std::to_string(max_cn) + "v";
@@ -191,12 +219,6 @@ Molecule to_original_frame(const Analysis& analysis, const Molecule& frame_mol) 
   return out;
 }
 
-bool pattern_seen(const Eigen::VectorXd& e, const std::vector<Eigen::VectorXd>& seen) {
-  return std::any_of(seen.begin(), seen.end(), [&](const Eigen::VectorXd& s) {
-    return (e - s).norm() < 1e-6 || (e + s).norm() < 1e-6;
-  });
-}
-
 } // namespace
 
 DisplacementSet unique_displacements(const Analysis& analysis, double step) {
@@ -224,28 +246,27 @@ DisplacementSet unique_displacements(const Analysis& analysis, double step) {
   };
 
   if (analysis.point_group == "Cinfv" || analysis.point_group == "Dinfh") {
-    std::vector<char> seen(n, 0);
+    std::vector<char> seen(static_cast<std::size_t>(n), 0);
     for (int i = 0; i < n; ++i) {
       if (seen[static_cast<std::size_t>(i)]) {
         continue;
       }
-      const Vec3 pi = analysis.molecule.atoms[static_cast<std::size_t>(i)].position;
-      for (int j = 0; j < n; ++j) {
-        if (analysis.molecule.atoms[static_cast<std::size_t>(j)].atomic_number !=
-            analysis.molecule.atoms[static_cast<std::size_t>(i)].atomic_number) {
-          continue;
-        }
-        const Vec3 pj = analysis.molecule.atoms[static_cast<std::size_t>(j)].position;
-        if (std::abs(std::abs(pj.z()) - std::abs(pi.z())) < 1e-6) {
-          seen[static_cast<std::size_t>(j)] = 1;
+      seen[static_cast<std::size_t>(i)] = 1;
+      int partner = i;
+      if (analysis.point_group == "Dinfh") {
+        const int inv_p = detail::dinfh_inversion_partner(analysis, i);
+        if (inv_p >= 0 && inv_p < n) {
+          partner = inv_p;
+          seen[static_cast<std::size_t>(partner)] = 1;
         }
       }
-      const bool on_center = pi.norm() < 1e-8;
+      const Vec3 pi = analysis.molecule.atoms[static_cast<std::size_t>(i)].position;
+      const bool on_center = (partner == i) && pi.norm() < 1e-3;
       for (const Vec3& dir : {Vec3(Vec3::UnitZ()), Vec3(Vec3::UnitX())}) {
         UniqueDisplacement ud;
         ud.atom = i;
         ud.direction = dir;
-        ud.preserved_subgroup = (dir.z() > 0.5) ? analysis.point_group : "Cs";
+        ud.preserved_subgroup = (dir.z() > 0.5) ? "Cinfv" : "Cs";
         if (analysis.point_group == "Dinfh") {
           if (dir.z() > 0.5) {
             ud.irreps = {on_center ? "Σu+" : "Σg+"};
@@ -256,7 +277,7 @@ DisplacementSet unique_displacements(const Analysis& analysis, double step) {
           ud.irreps = {(dir.z() > 0.5) ? "Σ+" : "Π"};
         }
         fill_images(ud, i);
-        set.displacements.push_back(ud);
+        set.displacements.push_back(std::move(ud));
       }
     }
   } else if (analysis.point_group == "C1") {
@@ -329,12 +350,7 @@ Eigen::VectorXd DisplacementSet::gradient_from_energies(std::span<const double> 
     }
   }
 
-  Eigen::VectorXd g = Eigen::VectorXd::Zero(3 * n);
-  const Mat3 Rinv = analysis.orientation.transpose();
-  for (int i = 0; i < n; ++i) {
-    g.segment<3>(3 * i) = Rinv * g_frame.segment<3>(3 * i);
-  }
-  return g;
+  return rotate_vec3n(g_frame, analysis.orientation.transpose());
 }
 
 Eigen::MatrixXd
@@ -349,43 +365,91 @@ DisplacementSet::hessian_from_gradients(std::span<const Eigen::VectorXd> g_plus,
 
   const Mat3 R = analysis.orientation;
   const Mat3 Rinv = R.transpose();
+
+  std::vector<Operation> linear_ops;
+  const std::vector<Operation>* expand_ops = &analysis.operations;
+  if (analysis.point_group == "Cinfv" || analysis.point_group == "Dinfh") {
+    linear_ops = analysis.operations;
+    Operation c4z;
+    c4z.kind = OperationKind::ProperRotation;
+    c4z.order = 4;
+    c4z.power = 1;
+    c4z.axis = Vec3::UnitZ();
+    c4z.matrix = detail::rotation_matrix(Vec3::UnitZ(), 0.5 * detail::kPi);
+    c4z.image.resize(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+      c4z.image[static_cast<std::size_t>(i)] = i;
+    }
+    linear_ops.push_back(c4z);
+    if (analysis.point_group == "Dinfh") {
+      Operation s4i;
+      s4i.kind = OperationKind::ImproperRotation;
+      s4i.order = 4;
+      s4i.power = 1;
+      s4i.axis = Vec3::UnitZ();
+      s4i.matrix = -c4z.matrix;
+      s4i.image.resize(static_cast<std::size_t>(n));
+      bool valid_inv = true;
+      for (int i = 0; i < n; ++i) {
+        const int p = detail::dinfh_inversion_partner(analysis, i);
+        if (p < 0 || p >= n) {
+          valid_inv = false;
+          break;
+        }
+        s4i.image[static_cast<std::size_t>(i)] = p;
+      }
+      if (valid_inv) {
+        linear_ops.push_back(std::move(s4i));
+      }
+    }
+    expand_ops = &linear_ops;
+  }
+
+  std::vector<std::vector<Vec3>> atom_dirs(static_cast<std::size_t>(n));
   std::vector<Eigen::VectorXd> e_cols;
   std::vector<Eigen::VectorXd> c_cols;
+  e_cols.reserve(static_cast<std::size_t>(n3));
+  c_cols.reserve(static_cast<std::size_t>(n3));
 
   for (std::size_t u = 0; u < displacements.size(); ++u) {
     if (g_plus[u].size() != n3 || g_minus[u].size() != n3) {
       throw Error("gradient vector length mismatch");
     }
-    Eigen::VectorXd col_orig = (g_plus[u] - g_minus[u]) / (2.0 * step);
-    Eigen::VectorXd col = Eigen::VectorXd::Zero(n3);
-    for (int i = 0; i < n; ++i) {
-      col.segment<3>(3 * i) = R * col_orig.segment<3>(3 * i);
-    }
+    const Eigen::VectorXd col = rotate_vec3n((g_plus[u] - g_minus[u]) / (2.0 * step), R);
 
-    Eigen::VectorXd e = Eigen::VectorXd::Zero(n3);
-    e.segment<3>(3 * displacements[u].atom) = displacements[u].direction;
+    const int src_atom = displacements[u].atom;
+    const Vec3& src_dir = displacements[u].direction;
 
-    for (const Operation& op : analysis.operations) {
+    for (const Operation& op : *expand_ops) {
       if (static_cast<int>(op.image.size()) != n) {
         continue;
       }
-      Eigen::VectorXd e_img = Eigen::VectorXd::Zero(n3);
-      Eigen::VectorXd c_img = Eigen::VectorXd::Zero(n3);
-      for (int i = 0; i < n; ++i) {
-        const int j = op.image[static_cast<std::size_t>(i)];
-        e_img.segment<3>(3 * j) = op.matrix * e.segment<3>(3 * i);
-        c_img.segment<3>(3 * j) = op.matrix * col.segment<3>(3 * i);
-      }
-      const double nrm = e_img.norm();
+      const int target = op.image[static_cast<std::size_t>(src_atom)];
+      Vec3 d_rot = op.matrix * src_dir;
+      const double nrm = d_rot.norm();
       if (nrm < 1e-12) {
         continue;
       }
-      e_img /= nrm;
-      if (pattern_seen(e_img, e_cols)) {
+      d_rot /= nrm;
+      auto& seen_dirs = atom_dirs[static_cast<std::size_t>(target)];
+      const bool already_seen = std::any_of(seen_dirs.begin(), seen_dirs.end(), [&](const Vec3& s) {
+        return dirs_same_orbit(d_rot, s, 1e-6);
+      });
+      if (already_seen) {
         continue;
       }
+      seen_dirs.push_back(d_rot);
+
+      Eigen::VectorXd e_img = Eigen::VectorXd::Zero(n3);
+      e_img.segment<3>(3 * target) = d_rot;
+
+      Eigen::VectorXd c_img = Eigen::VectorXd::Zero(n3);
+      for (int i = 0; i < n; ++i) {
+        const int j = op.image[static_cast<std::size_t>(i)];
+        c_img.segment<3>(3 * j) = (op.matrix * col.segment<3>(3 * i)) / nrm;
+      }
       e_cols.push_back(std::move(e_img));
-      c_cols.emplace_back(c_img / nrm);
+      c_cols.push_back(std::move(c_img));
     }
   }
 
@@ -398,18 +462,12 @@ DisplacementSet::hessian_from_gradients(std::span<const Eigen::VectorXd> g_plus,
       E.col(k) = e_cols[static_cast<std::size_t>(k)];
       C.col(k) = c_cols[static_cast<std::size_t>(k)];
     }
-    // H E = C  =>  H = C pinv(E)
-    H_f = C * E.completeOrthogonalDecomposition().pseudoInverse();
+    // H E = C  <=>  E^T H^T = C^T
+    H_f = E.transpose().completeOrthogonalDecomposition().solve(C.transpose()).transpose();
     H_f = 0.5 * (H_f + H_f.transpose());
   }
 
-  Eigen::MatrixXd H = Eigen::MatrixXd::Zero(n3, n3);
-  for (int i = 0; i < n; ++i) {
-    for (int j = 0; j < n; ++j) {
-      H.block<3, 3>(3 * i, 3 * j) = Rinv * H_f.block<3, 3>(3 * i, 3 * j) * R;
-    }
-  }
-  return H;
+  return rotate_mat3n(H_f, Rinv);
 }
 
 namespace {
@@ -418,31 +476,7 @@ void project_linear_hessian_block(Eigen::Matrix3d& block) {
   Eigen::Matrix3d out = Eigen::Matrix3d::Zero();
   out(0, 0) = out(1, 1) = 0.5 * (block(0, 0) + block(1, 1));
   out(2, 2) = block(2, 2);
-  block = std::move(out);
-}
-
-int inversion_partner(const Analysis& analysis, int atom) {
-  const int n = analysis.original.size();
-  for (const Operation& op : analysis.operations) {
-    if (op.kind == OperationKind::Inversion && static_cast<int>(op.image.size()) == n) {
-      return op.image[static_cast<std::size_t>(atom)];
-    }
-  }
-  const Vec3 pi = analysis.molecule.atoms[static_cast<std::size_t>(atom)].position;
-  int partner = -1;
-  double best = 1e9;
-  for (int j = 0; j < n; ++j) {
-    if (analysis.molecule.atoms[static_cast<std::size_t>(j)].atomic_number !=
-        analysis.molecule.atoms[static_cast<std::size_t>(atom)].atomic_number) {
-      continue;
-    }
-    const double d = (analysis.molecule.atoms[static_cast<std::size_t>(j)].position + pi).norm();
-    if (d < best) {
-      best = d;
-      partner = j;
-    }
-  }
-  return partner;
+  block = out;
 }
 
 } // namespace
@@ -453,12 +487,7 @@ Eigen::VectorXd symmetrize_gradient(const Analysis& analysis, const Eigen::Vecto
     throw Error("gradient size mismatch");
   }
 
-  const Mat3 R = analysis.orientation;
-  const Mat3 Rinv = R.transpose();
-  Eigen::VectorXd g_f = Eigen::VectorXd::Zero(3 * n);
-  for (int i = 0; i < n; ++i) {
-    g_f.segment<3>(3 * i) = R * gradient.segment<3>(3 * i);
-  }
+  const Eigen::VectorXd g_f = rotate_vec3n(gradient, analysis.orientation);
 
   Eigen::VectorXd avg = Eigen::VectorXd::Zero(3 * n);
   if (analysis.point_group != "Kh") {
@@ -472,7 +501,7 @@ Eigen::VectorXd symmetrize_gradient(const Analysis& analysis, const Eigen::Vecto
           if (done[static_cast<std::size_t>(i)]) {
             continue;
           }
-          const int j = inversion_partner(analysis, i);
+          const int j = detail::dinfh_inversion_partner(analysis, i);
           if (j < 0 || j >= n) {
             continue;
           }
@@ -503,11 +532,7 @@ Eigen::VectorXd symmetrize_gradient(const Analysis& analysis, const Eigen::Vecto
     }
   }
 
-  Eigen::VectorXd out = Eigen::VectorXd::Zero(3 * n);
-  for (int i = 0; i < n; ++i) {
-    out.segment<3>(3 * i) = Rinv * avg.segment<3>(3 * i);
-  }
-  return out;
+  return rotate_vec3n(avg, analysis.orientation.transpose());
 }
 
 Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::MatrixXd& hessian) {
@@ -517,14 +542,7 @@ Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::Matrix
     throw Error("hessian size mismatch");
   }
 
-  const Mat3 R = analysis.orientation;
-  const Mat3 Rinv = R.transpose();
-  Eigen::MatrixXd H_f = Eigen::MatrixXd::Zero(n3, n3);
-  for (int i = 0; i < n; ++i) {
-    for (int j = 0; j < n; ++j) {
-      H_f.block<3, 3>(3 * i, 3 * j) = R * hessian.block<3, 3>(3 * i, 3 * j) * Rinv;
-    }
-  }
+  const Eigen::MatrixXd H_f = rotate_mat3n(hessian, analysis.orientation);
 
   Eigen::MatrixXd avg = Eigen::MatrixXd::Zero(n3, n3);
   if (analysis.point_group == "Kh") {
@@ -539,15 +557,14 @@ Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::Matrix
       }
     }
     if (analysis.point_group == "Dinfh") {
-      // Inversion (R = −I) leaves each block unchanged; average over atom images.
       Eigen::MatrixXd paired = avg;
       for (int i = 0; i < n; ++i) {
-        const int ii = inversion_partner(analysis, i);
+        const int ii = detail::dinfh_inversion_partner(analysis, i);
         if (ii < 0 || ii >= n) {
           continue;
         }
         for (int j = 0; j < n; ++j) {
-          const int jj = inversion_partner(analysis, j);
+          const int jj = detail::dinfh_inversion_partner(analysis, j);
           if (jj < 0 || jj >= n) {
             continue;
           }
@@ -559,17 +576,19 @@ Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::Matrix
     }
   } else if (!analysis.operations.empty()) {
     int nop = 0;
+    Eigen::Matrix<double, 3, Eigen::Dynamic> strip(3, n3);
     for (const Operation& op : analysis.operations) {
       if (static_cast<int>(op.image.size()) != n) {
         continue;
       }
       ++nop;
+      const Mat3 Rt = op.matrix.transpose();
       for (int i = 0; i < n; ++i) {
         const int ii = op.image[static_cast<std::size_t>(i)];
+        strip.noalias() = op.matrix * H_f.middleRows<3>(3 * i);
         for (int j = 0; j < n; ++j) {
           const int jj = op.image[static_cast<std::size_t>(j)];
-          avg.block<3, 3>(3 * ii, 3 * jj) +=
-              op.matrix * H_f.block<3, 3>(3 * i, 3 * j) * op.matrix.transpose();
+          avg.block<3, 3>(3 * ii, 3 * jj).noalias() += strip.middleCols<3>(3 * j) * Rt;
         }
       }
     }
@@ -580,13 +599,7 @@ Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::Matrix
     avg = H_f;
   }
 
-  Eigen::MatrixXd out = Eigen::MatrixXd::Zero(n3, n3);
-  for (int i = 0; i < n; ++i) {
-    for (int j = 0; j < n; ++j) {
-      out.block<3, 3>(3 * i, 3 * j) = Rinv * avg.block<3, 3>(3 * i, 3 * j) * R;
-    }
-  }
-  return out;
+  return rotate_mat3n(avg, analysis.orientation.transpose());
 }
 
 Symmetrized symmetrize(const Molecule& mol,
@@ -674,11 +687,22 @@ Eigen::MatrixXd project_external(const Analysis& analysis, const Eigen::MatrixXd
     }
   }
 
-  Eigen::MatrixXd H = hessian;
-  for (const Eigen::VectorXd& b : basis) {
-    H = H - (H * b) * b.transpose() - b * (b.transpose() * H) +
-        b * (b.transpose() * H * b) * b.transpose();
+  if (basis.empty()) {
+    return hessian;
   }
+  const auto m = static_cast<Eigen::Index>(basis.size());
+  Eigen::MatrixXd B(n3, m);
+  for (Eigen::Index k = 0; k < m; ++k) {
+    B.col(k) = basis[static_cast<std::size_t>(k)];
+  }
+  const Eigen::MatrixXd HB = hessian * B;
+  const Eigen::MatrixXd BTH = B.transpose() * hessian;
+  const Eigen::MatrixXd M = B.transpose() * HB;
+
+  Eigen::MatrixXd H = hessian;
+  H.noalias() -= HB * B.transpose();
+  H.noalias() -= B * BTH;
+  H.noalias() += (B * M) * B.transpose();
   return H;
 }
 

@@ -36,6 +36,10 @@ std::vector<Vec3> zmatrix_positions(std::span<const ZMatrixAtom> atoms) {
   std::vector<Vec3> pos(static_cast<std::size_t>(n), Vec3::Zero());
   for (int i = 0; i < n; ++i) {
     const ZMatrixAtom& atom = atoms[static_cast<std::size_t>(i)];
+    if (!std::isfinite(atom.distance) || !std::isfinite(atom.angle) ||
+        !std::isfinite(atom.dihedral)) {
+      throw Error("non-finite z-matrix coordinate");
+    }
     const int current = i + 1;
     if (i == 0) {
       continue;

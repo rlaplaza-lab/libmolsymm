@@ -31,6 +31,10 @@ jobs:
 
       - name: Install build dependencies
         run: |
+          # GitHub images sometimes ship a broken Microsoft packages mirror (403).
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/msprod.list \
+                     /etc/apt/sources.list.d/microsoft*.list || true
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build g++ libeigen3-dev
 
@@ -42,7 +46,7 @@ jobs:
       - name: Run Python tests
         env:
           MOLSYMM_TEST_DATA_DIR: ${{ github.workspace }}/tests/data
-        run: python -m pytest tests/test_python.py -q
+        run: python -m pytest tests/test_python.py tests/test_python_types.py -q
 
   build_sdist:
     needs: test

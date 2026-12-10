@@ -201,15 +201,16 @@ std::vector<std::string> constructive_subgroups(const std::string& name, int n) 
       for (int k = 2; k < n; ++k) {
         if (n % k == 0) {
           add(cnv(k));
+          // Dkd, S_{2k} ⊂ Dnd iff k|n and (n/k) odd ((S_{2n})^{n/k} = S_{2k}).
+          if ((n / k) % 2 == 1) {
+            add(dnd(k));
+            add("S" + std::to_string(2 * k));
+          }
         }
       }
-      // Odd Dnd has no C2v; even Dnd does. D2d only when n≡2 (mod 4) (has S4).
+      // Odd Dnd has no C2v; even Dnd does.
       if (n % 2 == 0) {
         add("C2v");
-        if (n % 4 == 2) {
-          add("D2d");
-          add("S4");
-        }
       } else {
         add("Ci");
         add("C2h");
@@ -288,18 +289,6 @@ bool axes_perpendicular(const Vec3& a, const Vec3& b) {
   return std::abs(a.normalized().dot(b.normalized())) < kAxisDotTol;
 }
 
-bool is_180_rotation(const Operation& op) {
-  if (op.kind != OperationKind::ProperRotation) {
-    return false;
-  }
-  if (op.order == 2) {
-    return true;
-  }
-  // Face-axis C4^2 in O/Oh is stored with order 4, power 2, trace −1.
-  return op.order >= 2 && ((op.order % 2 == 0 && op.power == op.order / 2) ||
-                           std::abs(op.matrix.trace() + 1.0) < 1e-4);
-}
-
 bool is_cn_generator(const Operation& op, int cn) {
   if (op.kind != OperationKind::ProperRotation || cn < 2 || op.axis.norm() < 1e-12) {
     return false;
@@ -338,56 +327,60 @@ bool is_sn_generator(const Operation& op, int sn) {
   return std::abs(ang - 2.0 * detail::kPi / static_cast<double>(sn)) < 1e-3;
 }
 
-const Operation* find_in_parent(const std::vector<Operation>& parent, const Mat3& M) {
-  for (const Operation& op : parent) {
-    if (detail::matrices_equal(op.matrix, M, kSubgroupMatTol)) {
-      return &op;
-    }
-  }
-  return nullptr;
-}
+struct ParentTable {
+  const std::vector<Operation>* parent = nullptr;
+  int identity = -1;
+  std::vector<int> prod;
 
-std::vector<Operation> close_inside_parent(const std::vector<Operation>& parent,
-                                           const std::vector<Operation>& gens) {
-  std::vector<Operation> kept;
-  kept.reserve(parent.size());
-  for (const Operation& g : gens) {
-    const Operation* hit = find_in_parent(parent, g.matrix);
-    if (hit != nullptr) {
-      kept.push_back(*hit);
-    }
-  }
-  for (const Operation& op : parent) {
-    if (op.kind == OperationKind::Identity) {
-      kept.push_back(op);
-      break;
-    }
-  }
-  detail::dedupe_operations(kept, kSubgroupMatTol);
-
-  bool grew = true;
-  while (grew) {
-    grew = false;
-    const int n = static_cast<int>(kept.size());
-    for (int i = 0; i < n && !grew; ++i) {
-      for (int j = 0; j < n; ++j) {
-        const Mat3 M =
-            kept[static_cast<std::size_t>(i)].matrix * kept[static_cast<std::size_t>(j)].matrix;
-        if (find_in_parent(kept, M) != nullptr) {
-          continue;
-        }
-        const Operation* hit = find_in_parent(parent, M);
-        if (hit == nullptr) {
-          continue;
-        }
-        kept.push_back(*hit);
-        grew = true;
+  explicit ParentTable(const std::vector<Operation>& ops)
+      : parent(&ops), prod(ops.size() * ops.size(), -2) {
+    for (std::size_t i = 0; i < ops.size(); ++i) {
+      if (ops[i].kind == OperationKind::Identity) {
+        identity = static_cast<int>(i);
         break;
       }
     }
   }
-  return kept;
-}
+
+  [[nodiscard]] int index_of(const Operation& op) const {
+    if (&op >= parent->data() && &op < parent->data() + parent->size()) {
+      return static_cast<int>(&op - parent->data());
+    }
+    for (std::size_t i = 0; i < parent->size(); ++i) {
+      if (detail::matrices_equal((*parent)[i].matrix, op.matrix, kSubgroupMatTol)) {
+        return static_cast<int>(i);
+      }
+    }
+    return -1;
+  }
+
+  int mul(int i, int j) {
+    const std::size_t h = parent->size();
+    const std::size_t slot = static_cast<std::size_t>(i) * h + static_cast<std::size_t>(j);
+    if (prod[slot] != -2) {
+      return prod[slot];
+    }
+    if (i == identity) {
+      prod[slot] = j;
+      return j;
+    }
+    if (j == identity) {
+      prod[slot] = i;
+      return i;
+    }
+    const Mat3 M = (*parent)[static_cast<std::size_t>(i)].matrix *
+                   (*parent)[static_cast<std::size_t>(j)].matrix;
+    int hit = -1;
+    for (std::size_t k = 0; k < h; ++k) {
+      if (detail::matrices_equal((*parent)[k].matrix, M, kSubgroupMatTol)) {
+        hit = static_cast<int>(k);
+        break;
+      }
+    }
+    prod[slot] = hit;
+    return hit;
+  }
+};
 
 struct KindCounts {
   int identity = 0;
@@ -397,10 +390,11 @@ struct KindCounts {
   int inversion = 0;
 };
 
-KindCounts count_kinds(const std::vector<Operation>& ops) {
+KindCounts count_kinds_indexed(const std::vector<Operation>& parent,
+                               const std::vector<int>& indices) {
   KindCounts c;
-  for (const Operation& op : ops) {
-    switch (op.kind) {
+  for (int idx : indices) {
+    switch (parent[static_cast<std::size_t>(idx)].kind) {
     case OperationKind::Identity:
       ++c.identity;
       break;
@@ -421,8 +415,7 @@ KindCounts count_kinds(const std::vector<Operation>& ops) {
   return c;
 }
 
-bool fingerprint_matches(const std::string& name, int n, const std::vector<Operation>& ops) {
-  const KindCounts c = count_kinds(ops);
+bool fingerprint_matches(const std::string& name, int n, const KindCounts& c) {
   if (c.identity != 1) {
     return false;
   }
@@ -494,39 +487,6 @@ bool fingerprint_matches(const std::string& name, int n, const std::vector<Opera
   return false;
 }
 
-void apply_frame(Molecule& mol, std::vector<Operation>& ops, Mat3& orientation, const Mat3& Q) {
-  for (Atom& a : mol.atoms) {
-    a.position = Q * a.position;
-  }
-  for (Operation& op : ops) {
-    op.matrix = Q * op.matrix * Q.transpose();
-    op.axis = Q * op.axis;
-    if (op.axis.norm() > 1e-12) {
-      op.axis.normalize();
-    }
-  }
-  orientation = Q * orientation;
-}
-
-Mat3 basis_z_from_axis(Vec3 z, Vec3 secondary) {
-  z.normalize();
-  Vec3 y = z.cross(secondary);
-  if (y.norm() < 1e-8) {
-    secondary = (std::abs(z.x()) < 0.9) ? Vec3::UnitX() : Vec3::UnitY();
-    y = z.cross(secondary);
-  }
-  y.normalize();
-  Vec3 x = y.cross(z);
-  Mat3 R;
-  R.row(0) = x.transpose();
-  R.row(1) = y.transpose();
-  R.row(2) = z.transpose();
-  if (R.determinant() < 0.0) {
-    R.row(1) *= -1.0;
-  }
-  return R;
-}
-
 bool needs_principal_z(const std::string& name) {
   if (name.empty()) {
     return false;
@@ -559,7 +519,7 @@ Vec3 principal_axis_of(const std::string& name, int n, const std::vector<Operati
     return best;
   }
   for (const Operation& op : ops) {
-    if (is_180_rotation(op) && op.axis.norm() > 1e-12) {
+    if (detail::is_half_turn_rotation(op) && op.axis.norm() > 1e-12) {
       return op.axis.normalized();
     }
   }
@@ -571,63 +531,84 @@ void reorient_principal_to_z(Analysis& a, const std::string& name, int n) {
     return;
   }
   const Vec3 z = principal_axis_of(name, n, a.operations);
-  if (std::abs(z.z()) > 0.9) {
-    return;
-  }
-  Vec3 secondary = Vec3::UnitX();
-  for (const Operation& op : a.operations) {
-    if (op.kind == OperationKind::ProperRotation && is_180_rotation(op) &&
-        axes_perpendicular(op.axis, z)) {
-      secondary = op.axis.normalized();
-      break;
-    }
-    if (op.kind == OperationKind::Reflection && axes_perpendicular(op.axis, z)) {
-      secondary = op.axis.cross(z).normalized();
-      if (secondary.norm() > 1e-8) {
+  if (std::abs(z.z()) <= 0.9) {
+    Vec3 secondary = Vec3::UnitX();
+    for (const Operation& op : a.operations) {
+      if (op.kind == OperationKind::ProperRotation && detail::is_half_turn_rotation(op) &&
+          axes_perpendicular(op.axis, z)) {
+        secondary = op.axis.normalized();
         break;
       }
+      if (op.kind == OperationKind::Reflection && axes_perpendicular(op.axis, z)) {
+        secondary = op.axis.cross(z).normalized();
+        if (secondary.norm() > 1e-8) {
+          break;
+        }
+      }
     }
+    const Mat3 Q = detail::basis_from_z_and_secondary(z, secondary);
+    detail::transform_frame(a.molecule, a.operations, Q);
+    a.orientation = Q * a.orientation;
   }
-  const Mat3 Q = basis_z_from_axis(z, secondary);
-  apply_frame(a.molecule, a.operations, a.orientation, Q);
 
-  // Retag vertical / horizontal / dihedral planes in the new frame.
-  const int n_group = std::max(n, 2);
-  const bool even_axial = (n_group % 2 == 0) && (name.back() == 'v' || name.back() == 'h' ||
-                                                 name.back() == 'd' || name[0] == 'D');
-  for (Operation& op : a.operations) {
-    if (op.kind != OperationKind::Reflection || op.axis.norm() < 1e-12) {
-      continue;
-    }
-    const Vec3 nrm = op.axis.normalized();
-    const double dz = std::abs(nrm.dot(Vec3::UnitZ()));
-    if (dz > 0.9) {
-      op.plane = PlaneKind::Horizontal;
-    } else if (dz < 0.2) {
-      op.plane =
-          (!even_axial || std::abs(nrm.dot(Vec3::UnitX())) >= std::abs(nrm.dot(Vec3::UnitY())))
-              ? PlaneKind::Vertical
-              : PlaneKind::Dihedral;
-    } else {
-      op.plane = PlaneKind::Dihedral;
-    }
-  }
+  detail::tag_reflection_planes(a.operations, name, std::max(n, 2));
 }
 
 bool try_realize(const std::string& name,
                  int n,
-                 const std::vector<Operation>& parent,
-                 const std::vector<Operation>& gens,
+                 ParentTable& table,
+                 std::initializer_list<const Operation*> gens,
                  int expect,
                  std::vector<Operation>& out) {
-  std::vector<Operation> kept = close_inside_parent(parent, gens);
-  if (static_cast<int>(kept.size()) != expect) {
+  if (table.identity < 0) {
     return false;
   }
-  if (!fingerprint_matches(name, n, kept)) {
+  std::vector<char> seen(table.parent->size(), 0);
+  std::vector<int> kept;
+  kept.reserve(static_cast<std::size_t>(expect) + 1);
+  auto push = [&](int idx) {
+    if (idx >= 0 && !seen[static_cast<std::size_t>(idx)]) {
+      seen[static_cast<std::size_t>(idx)] = 1;
+      kept.push_back(idx);
+    }
+  };
+  push(table.identity);
+  for (const Operation* g : gens) {
+    const int idx = table.index_of(*g);
+    if (idx >= 0) {
+      push(idx);
+    }
+  }
+  if (static_cast<int>(kept.size()) > expect) {
     return false;
   }
-  out = std::move(kept);
+  std::size_t done = 0;
+  while (done < kept.size()) {
+    const std::size_t m = kept.size();
+    for (std::size_t i = 0; i < m; ++i) {
+      const std::size_t j_start = (i < done) ? done : 0;
+      for (std::size_t j = j_start; j < m; ++j) {
+        const int p = table.mul(kept[i], kept[j]);
+        if (p < 0) {
+          continue;
+        }
+        push(p);
+        if (static_cast<int>(kept.size()) > expect) {
+          return false;
+        }
+      }
+    }
+    done = m;
+  }
+  if (static_cast<int>(kept.size()) != expect ||
+      !fingerprint_matches(name, n, count_kinds_indexed(*table.parent, kept))) {
+    return false;
+  }
+  out.clear();
+  out.reserve(kept.size());
+  for (int idx : kept) {
+    out.push_back((*table.parent)[static_cast<std::size_t>(idx)]);
+  }
   return true;
 }
 
@@ -640,18 +621,19 @@ bool realize_subgroup(const std::string& name,
     return false;
   }
 
-  auto attempt = [&](const std::vector<Operation>& gens) {
-    return try_realize(name, n, parent, gens, expect, out);
+  ParentTable table(parent);
+  auto attempt = [&](std::initializer_list<const Operation*> gens) {
+    return try_realize(name, n, table, gens, expect, out);
   };
 
   if (name == "Cs") {
     return std::ranges::any_of(parent, [&](const Operation& op) {
-      return op.kind == OperationKind::Reflection && attempt({op});
+      return op.kind == OperationKind::Reflection && attempt({&op});
     });
   }
   if (name == "Ci") {
     return std::ranges::any_of(parent, [&](const Operation& op) {
-      return op.kind == OperationKind::Inversion && attempt({op});
+      return op.kind == OperationKind::Inversion && attempt({&op});
     });
   }
 
@@ -661,22 +643,22 @@ bool realize_subgroup(const std::string& name,
         continue;
       }
       for (const Operation& c2 : parent) {
-        if (!is_180_rotation(c2)) {
+        if (!detail::is_half_turn_rotation(c2)) {
           continue;
         }
         // Prefer face-axis C2 (‖ a C4 in O/Oh); skip edge-axis C2 that generate O.
-        const bool face =
-            detail::axis_parallel_to_c4(c2.axis, parent) || (c2.order == 4 && is_180_rotation(c2));
+        const bool face = detail::axis_parallel_to_c4(c2.axis, parent) ||
+                          (c2.order == 4 && detail::is_half_turn_rotation(c2));
         const bool td_c2 = c2.order == 2 && !detail::axis_parallel_to_c4(c2.axis, parent);
         if (!face && !td_c2) {
           continue;
         }
-        if (face && attempt({c3, c2})) {
+        if (face && attempt({&c3, &c2})) {
           return true;
         }
       }
       for (const Operation& c2 : parent) {
-        if (c2.order == 2 && is_180_rotation(c2) && attempt({c3, c2})) {
+        if (c2.order == 2 && detail::is_half_turn_rotation(c2) && attempt({&c3, &c2})) {
           return true;
         }
       }
@@ -699,19 +681,18 @@ bool realize_subgroup(const std::string& name,
       if (c3.kind != OperationKind::ProperRotation || c3.order != 3) {
         continue;
       }
-      // Prefer face-axis C2 (stored as C4^2 in O/Oh); edge C2 does not generate Th.
       for (const Operation& c2 : parent) {
-        if (!is_180_rotation(c2)) {
+        if (!detail::is_half_turn_rotation(c2)) {
           continue;
         }
-        const bool face =
-            detail::axis_parallel_to_c4(c2.axis, parent) || (c2.order == 4 && is_180_rotation(c2));
-        if (face && attempt({c3, *inv, c2})) {
+        const bool face = detail::axis_parallel_to_c4(c2.axis, parent) ||
+                          (c2.order == 4 && detail::is_half_turn_rotation(c2));
+        if (face && attempt({&c3, inv, &c2})) {
           return true;
         }
       }
       for (const Operation& c2 : parent) {
-        if (is_180_rotation(c2) && attempt({c3, *inv, c2})) {
+        if (detail::is_half_turn_rotation(c2) && attempt({&c3, inv, &c2})) {
           return true;
         }
       }
@@ -720,57 +701,52 @@ bool realize_subgroup(const std::string& name,
   }
 
   if (name == "Td" || name == "O" || name == "Oh" || name == "I" || name == "Ih") {
-    std::vector<Operation> gens;
-    auto add_first = [&](auto pred) {
+    const Operation* g0 = nullptr;
+    const Operation* g1 = nullptr;
+    const Operation* g2 = nullptr;
+    auto find_first = [&](auto pred) -> const Operation* {
       for (const Operation& op : parent) {
         if (pred(op)) {
-          gens.push_back(op);
-          return true;
+          return &op;
         }
       }
-      return false;
+      return nullptr;
     };
     if (name == "Td") {
-      add_first([](const Operation& op) {
+      g0 = find_first([](const Operation& op) {
         return op.kind == OperationKind::ProperRotation && op.order == 3;
       });
-      if (!add_first([](const Operation& op) {
-            return op.kind == OperationKind::ImproperRotation && op.order == 4;
-          })) {
-        add_first([](const Operation& op) { return op.kind == OperationKind::Reflection; });
+      g1 = find_first([](const Operation& op) {
+        return op.kind == OperationKind::ImproperRotation && op.order == 4;
+      });
+      if (g1 == nullptr) {
+        g1 = find_first([](const Operation& op) { return op.kind == OperationKind::Reflection; });
       }
-    } else if (name == "O") {
-      add_first([](const Operation& op) {
+    } else if (name == "O" || name == "Oh") {
+      g0 = find_first([](const Operation& op) {
         return op.kind == OperationKind::ProperRotation && op.order == 4 && op.power == 1;
       });
-      add_first([](const Operation& op) {
+      g1 = find_first([](const Operation& op) {
         return op.kind == OperationKind::ProperRotation && op.order == 3;
       });
-    } else if (name == "Oh") {
-      add_first([](const Operation& op) {
-        return op.kind == OperationKind::ProperRotation && op.order == 4 && op.power == 1;
-      });
-      add_first([](const Operation& op) {
-        return op.kind == OperationKind::ProperRotation && op.order == 3;
-      });
-      add_first([](const Operation& op) { return op.kind == OperationKind::Inversion; });
-    } else if (name == "I") {
-      add_first([](const Operation& op) {
+      if (name == "Oh") {
+        g2 = find_first([](const Operation& op) { return op.kind == OperationKind::Inversion; });
+      }
+    } else {
+      g0 = find_first([](const Operation& op) {
         return op.kind == OperationKind::ProperRotation && op.order == 5 && op.power == 1;
       });
-      add_first([](const Operation& op) {
+      g1 = find_first([](const Operation& op) {
         return op.kind == OperationKind::ProperRotation && op.order == 3;
       });
-    } else { // Ih
-      add_first([](const Operation& op) {
-        return op.kind == OperationKind::ProperRotation && op.order == 5 && op.power == 1;
-      });
-      add_first([](const Operation& op) {
-        return op.kind == OperationKind::ProperRotation && op.order == 3;
-      });
-      add_first([](const Operation& op) { return op.kind == OperationKind::Inversion; });
+      if (name == "Ih") {
+        g2 = find_first([](const Operation& op) { return op.kind == OperationKind::Inversion; });
+      }
     }
-    return attempt(gens);
+    if (g0 == nullptr || g1 == nullptr) {
+      return false;
+    }
+    return (g2 != nullptr) ? attempt({g0, g1, g2}) : attempt({g0, g1});
   }
 
   if (!name.empty() && name[0] == 'S' && n >= 2) {
@@ -783,7 +759,7 @@ bool realize_subgroup(const std::string& name,
         if (require_z && !detail::axis_on_z(op)) {
           continue;
         }
-        if (attempt({op})) {
+        if (attempt({&op})) {
           return true;
         }
       }
@@ -792,7 +768,6 @@ bool realize_subgroup(const std::string& name,
   }
 
   if (!name.empty() && name[0] == 'C' && name.back() != 's' && name.back() != 'i') {
-    // Prefer the parent principal axis (already on z) so Dnh→C2v keeps the ring axis.
     for (int pass = 0; pass < 2; ++pass) {
       const bool require_z = (pass == 0);
       for (const Operation& cn : parent) {
@@ -803,7 +778,7 @@ bool realize_subgroup(const std::string& name,
           continue;
         }
         if (name.back() != 'v' && name.back() != 'h') {
-          if (attempt({cn})) {
+          if (attempt({&cn})) {
             return true;
           }
           continue;
@@ -812,10 +787,10 @@ bool realize_subgroup(const std::string& name,
           if (sig.kind != OperationKind::Reflection || sig.axis.norm() < 1e-12) {
             continue;
           }
-          if (name.back() == 'v' && axes_perpendicular(sig.axis, cn.axis) && attempt({cn, sig})) {
+          if (name.back() == 'v' && axes_perpendicular(sig.axis, cn.axis) && attempt({&cn, &sig})) {
             return true;
           }
-          if (name.back() == 'h' && axes_parallel(sig.axis, cn.axis) && attempt({cn, sig})) {
+          if (name.back() == 'h' && axes_parallel(sig.axis, cn.axis) && attempt({&cn, &sig})) {
             return true;
           }
         }
@@ -828,21 +803,18 @@ bool realize_subgroup(const std::string& name,
     for (int pass = 0; pass < 2; ++pass) {
       const bool require_z = (pass == 0);
       for (const Operation& cn : parent) {
-        if (n >= 2 && !is_cn_generator(cn, n)) {
-          continue;
-        }
-        if (n < 2) {
+        if (n < 2 || !is_cn_generator(cn, n)) {
           continue;
         }
         if (require_z && !detail::axis_on_z(cn)) {
           continue;
         }
         for (const Operation& c2 : parent) {
-          if (!is_180_rotation(c2) || !axes_perpendicular(c2.axis, cn.axis)) {
+          if (!detail::is_half_turn_rotation(c2) || !axes_perpendicular(c2.axis, cn.axis)) {
             continue;
           }
           if (name.back() != 'h' && name.back() != 'd') {
-            if (attempt({cn, c2})) {
+            if (attempt({&cn, &c2})) {
               return true;
             }
             continue;
@@ -852,30 +824,28 @@ bool realize_subgroup(const std::string& name,
               continue;
             }
             if (name.back() == 'h') {
-              if (axes_parallel(sig.axis, cn.axis) && attempt({cn, c2, sig})) {
+              if (axes_parallel(sig.axis, cn.axis) && attempt({&cn, &c2, &sig})) {
                 return true;
               }
-            } else { // d
-              if (axes_perpendicular(sig.axis, cn.axis) && attempt({cn, c2, sig})) {
-                return true;
-              }
+            } else if (axes_perpendicular(sig.axis, cn.axis) && attempt({&cn, &c2, &sig})) {
+              return true;
             }
           }
         }
       }
     }
-    // D2 has no unique Cn>2; try any pair of perpendicular C2 axes.
     if (n == 2 && (name == "D2" || name == "D2h" || name == "D2d")) {
       for (std::size_t i = 0; i < parent.size(); ++i) {
-        if (!is_180_rotation(parent[i])) {
+        if (!detail::is_half_turn_rotation(parent[i])) {
           continue;
         }
         for (std::size_t j = i + 1; j < parent.size(); ++j) {
-          if (!is_180_rotation(parent[j]) || !axes_perpendicular(parent[i].axis, parent[j].axis)) {
+          if (!detail::is_half_turn_rotation(parent[j]) ||
+              !axes_perpendicular(parent[i].axis, parent[j].axis)) {
             continue;
           }
           if (name == "D2") {
-            if (attempt({parent[i], parent[j]})) {
+            if (attempt({&parent[i], &parent[j]})) {
               return true;
             }
             continue;
@@ -885,11 +855,11 @@ bool realize_subgroup(const std::string& name,
               continue;
             }
             if (name == "D2h" && axes_parallel(sig.axis, parent[i].axis) &&
-                attempt({parent[i], parent[j], sig})) {
+                attempt({&parent[i], &parent[j], &sig})) {
               return true;
             }
             if (name == "D2d" && axes_perpendicular(sig.axis, parent[i].axis) &&
-                attempt({parent[i], parent[j], sig})) {
+                attempt({&parent[i], &parent[j], &sig})) {
               return true;
             }
           }
@@ -912,6 +882,18 @@ void Analysis::select_subgroup(const std::string& name) {
   if (name == point_group) {
     return;
   }
+  if (point_group == "Kh") {
+    operations = detail::realize_point_group(name);
+    for (Operation& op : operations) {
+      op.image.resize(static_cast<std::size_t>(molecule.size()));
+      for (int i = 0; i < molecule.size(); ++i) {
+        op.image[static_cast<std::size_t>(i)] = i;
+      }
+    }
+    point_group = name;
+    detail::populate_group_metadata(*this, detail::parse_n(name));
+    return;
+  }
   if (name == "C1") {
     operations.erase(
         std::remove_if(operations.begin(),
@@ -919,16 +901,10 @@ void Analysis::select_subgroup(const std::string& name) {
                        [](const Operation& op) { return op.kind != OperationKind::Identity; }),
         operations.end());
     point_group = "C1";
-    order = 1;
-    infinite = false;
-    symmetry_number = 1;
-    detail::assign_conjugacy_classes(operations, matrix_tol);
-    character_table = detail::build_character_table("C1", 1, operations);
-    subgroups = detail::constructive_subgroups("C1", 1);
+    detail::populate_group_metadata(*this, 1);
     return;
   }
   if (name == "Cinfv") {
-    // Continuous axial group: keep the C∞v projector, drop the D∞h inversion average.
     operations.erase(std::remove_if(operations.begin(),
                                     operations.end(),
                                     [](const Operation& op) {
@@ -938,11 +914,7 @@ void Analysis::select_subgroup(const std::string& name) {
                                     }),
                      operations.end());
     point_group = "Cinfv";
-    infinite = true;
-    order = 0;
-    symmetry_number = 1;
-    character_table = detail::build_character_table("Cinfv", 0, operations);
-    subgroups = detail::constructive_subgroups("Cinfv", 0);
+    detail::populate_group_metadata(*this, 0);
     return;
   }
 
@@ -954,13 +926,8 @@ void Analysis::select_subgroup(const std::string& name) {
 
   operations = std::move(kept);
   point_group = name;
-  infinite = false;
-  order = static_cast<int>(operations.size());
   reorient_principal_to_z(*this, name, n);
-  detail::assign_conjugacy_classes(operations, matrix_tol);
-  character_table = detail::build_character_table(point_group, n, operations);
-  subgroups = detail::constructive_subgroups(point_group, n);
-  symmetry_number = detail::symmetry_number_for(point_group, n);
+  detail::populate_group_metadata(*this, n);
 }
 
 } // namespace molsymm

@@ -8,7 +8,14 @@ Shared conventions (units, frames, indices) are on the
 ```
 
 Umbrella header re-exports `analysis`, `displacement`, `fragment`, `molecule`,
-`types`, `zmatrix`, `masses`, and `error`.
+`types`, `wyckoff`, `zmatrix`, `masses`, and `error`.
+
+CMake consumers link against `molsymm::molsymm` (requires C++20 and Eigen 3.4+):
+
+```cmake
+find_package(Molsymm REQUIRED) # lowercase find_package(molsymm) also works
+target_link_libraries(my_app PRIVATE molsymm::molsymm)
+```
 
 ## Core types
 
@@ -16,7 +23,11 @@ Umbrella header re-exports `analysis`, `displacement`, `fragment`, `molecule`,
 | --- | --- |
 | `Molecule` | Atoms with atomic number, position, mass; ctors from flat `xyz` or `3×N` Eigen matrix |
 | `Tolerances` | `primary` (Å, default `1e-3`), `angle`, `inertia`, `max_axis_order`, `max_group_order` |
-| `Analysis` | Result of `analyze`: `point_group`, `order`, `symmetry_number`, frame/original molecules, `operations`, `character_table`, `subgroups`, `rmsd`; `select_subgroup`, `symmetrize`, `frame_to_input` |
+| `Analysis` | Result of `analyze`: `point_group`, `order`, `symmetry_number`, frame/original molecules, `equivalence_sets`, `operations`, `character_table`, `subgroups`, `rmsd`; `select_subgroup`, `symmetrize` (updates `molecule` in analysis frame), `frame_to_input` |
+| `Symmetrized` | Result of `symmetrize(...)`: `rmsd`, `positions` (input frame), optional `forces` (`3N`), `hessian` (`3N×3N`) |
+| `DisplacementSet` | Symmetry-reduced `plus`/`minus` geometries (input frame), `gradient_from_energies`, `hessian_from_gradients` |
+| `Fragmentation` / `SubgroupAssembly` | Asymmetric-unit `representatives`, `copies`, `sites` (`free_axes`), and subgroup `pieces` |
+| `WyckoffSite` / `WyckoffPlan` | Cotton-frame special-position metadata (`projector`, `chamber`) and constructive `assemble` |
 | `ZMatrixAtom` | One Z-matrix row (1-based indices; Å / radians) |
 
 ## Workflow functions

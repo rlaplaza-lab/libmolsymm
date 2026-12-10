@@ -9,6 +9,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <sstream>
 #include <stdexcept>
@@ -171,6 +172,7 @@ void expect_character_table_consistent(const molsymm::Analysis& a, const std::st
     }
   }
   expect(all_one, label + " totally symmetric row is +1 on every class");
+  expect(!ct.irrep_dims.empty(), label + " irrep_dims non-empty");
   if (ct.irrep_dims.empty()) {
     return;
   }
@@ -202,6 +204,8 @@ void expect_character_table_consistent(const molsymm::Analysis& a, const std::st
 
   // Great orthogonality: (1/|G|) Σ_c |c| χ_i(c) χ_j(c) = δ_ij
   // Folded E rows in T/Th are 1E⊕2E, so ⟨E,E⟩ = 2|G| instead of |G|.
+  expect(ct.class_sizes.size() == ct.characters.front().size(),
+         label + " class_sizes matches character columns");
   if (ct.class_sizes.size() == ct.characters.front().size()) {
     const int nir = static_cast<int>(ct.irrep_names.size());
     const int ncl = static_cast<int>(ct.class_sizes.size());
@@ -717,6 +721,37 @@ void check_manifest_row(const ManifestRow& c, const std::string& data_root) {
   }
 }
 
+void expect_hessian_rebuild(const molsymm::Analysis& a,
+                            Eigen::MatrixXd H,
+                            const std::string& label,
+                            int want_nd = -1) {
+  auto d = molsymm::unique_displacements(a, 1e-3);
+  if (want_nd >= 0) {
+    expect(static_cast<int>(d.displacements.size()) == want_nd,
+           label + " nd expect " + std::to_string(want_nd) + " got " +
+               std::to_string(d.displacements.size()));
+  }
+  const int n = a.original.size();
+  const int n3 = 3 * n;
+  H = molsymm::symmetrize_hessian(a, H);
+  auto grad = [&](const molsymm::Molecule& m) {
+    Eigen::VectorXd x(n3);
+    for (int i = 0; i < n; ++i) {
+      x.segment<3>(3 * i) = m.atoms[static_cast<std::size_t>(i)].position -
+                            a.original.atoms[static_cast<std::size_t>(i)].position;
+    }
+    return Eigen::VectorXd(H * x);
+  };
+  std::vector<Eigen::VectorXd> gp(d.displacements.size());
+  std::vector<Eigen::VectorXd> gm(d.displacements.size());
+  for (std::size_t u = 0; u < d.displacements.size(); ++u) {
+    gp[u] = grad(d.plus[u]);
+    gm[u] = grad(d.minus[u]);
+  }
+  const Eigen::MatrixXd H_rec = molsymm::symmetrize_hessian(a, d.hessian_from_gradients(gp, gm));
+  expect((H_rec - H).norm() < 1e-6, label + " Hessian rebuild");
+}
+
 void test_high_symmetry_counts() {
   const std::string root = MOLSYMM_TEST_DATA_DIR;
   auto check_nd = [&](const char* rel, double primary, int want) {
@@ -739,7 +774,15 @@ void test_high_symmetry_counts() {
              std::string("cubane→") + name + " conjugacy class count");
     }
   }
-  check_nd("iqmol/Molecules/Cyclic_Alkanes/Cyclopropane.xyz", 1e-3, 3);
+  check_nd("iqmol/Molecules/Cyclic_Alkanes/Cyclopropane.xyz", 1e-3, 6);
+  {
+    auto c3h6 =
+        molsymm::analyze(load_xyz(root + "/iqmol/Molecules/Cyclic_Alkanes/Cyclopropane.xyz"));
+    Eigen::MatrixXd H = Eigen::MatrixXd::Identity(27, 27);
+    H(0, 8) = H(8, 0) = 0.2;
+    H(2, 11) = H(11, 2) = -0.15;
+    expect_hessian_rebuild(c3h6, H, "cyclopropane D3h", 6);
+  }
   // Ih: one carbon orbit; site-unique directions span R^3 → 3 unique Cartesians.
   check_nd("iqmol/Molecules/Fullerenes/Buckminsterfullerene.xyz", 1e-4, 3);
 
@@ -947,15 +990,13 @@ bool frame_coords_match(const molsymm::Analysis& a, const molsymm::Analysis& b, 
   if (a.operations.size() != b.operations.size()) {
     return false;
   }
-  for (std::size_t i = 0; i < a.operations.size(); ++i) {
-    if ((a.operations[i].axis - b.operations[i].axis).norm() > 1e-6 &&
-        (a.operations[i].axis + b.operations[i].axis).norm() > 1e-6) {
-      // Axis direction may flip for improper ops; require parallel.
-      const double c =
-          std::abs(a.operations[i].axis.normalized().dot(b.operations[i].axis.normalized()));
-      if (c < 0.999) {
-        return false;
-      }
+  for (const auto& op_a : a.operations) {
+    const bool matched =
+        std::any_of(b.operations.begin(), b.operations.end(), [&](const auto& op_b) {
+          return (op_a.matrix - op_b.matrix).cwiseAbs().maxCoeff() <= 1e-5;
+        });
+    if (!matched) {
+      return false;
     }
   }
   return true;
@@ -1574,6 +1615,138 @@ void test_helpers_and_errors() {
         tol);
     expect(bent.point_group == "Dinfh", "bent CO2 Dinfh got " + bent.point_group);
     expect(bent.symmetrize() > 1e-4, "bent Dinfh symmetrize moves atoms");
+
+    auto zshift = molsymm::analyze(
+        molsymm::Molecule(std::vector<int>{6, 8, 8},
+                          std::vector<double>{0.0, 0.0, 0.03, 0.0, 0.0, 1.16, 0.0, 0.0, -1.16}),
+        tol);
+    expect(zshift.point_group == "Dinfh", "z-shifted CO2 Dinfh");
+    (void)zshift.symmetrize();
+    expect(zshift.molecule.atoms[0].position.norm() < 1e-12,
+           "Dinfh symmetrize zeros central atom z");
+    expect(std::abs(zshift.molecule.atoms[1].position.z() + zshift.molecule.atoms[2].position.z()) <
+               1e-12,
+           "Dinfh symmetrize balances outer O z");
+  }
+
+  {
+    molsymm::Molecule atom;
+    atom.atoms.push_back({10, molsymm::Vec3(1.0, -2.0, 3.0), 20.1797});
+    for (const auto& [sg, want_ord] :
+         {std::pair<const char*, int>{"Cs", 2}, {"Ci", 2}, {"C1", 1}}) {
+      auto kh = molsymm::analyze(atom);
+      kh.select_subgroup(sg);
+      expect(kh.point_group == sg && kh.order == want_ord && !kh.infinite &&
+                 static_cast<int>(kh.operations.size()) == want_ord,
+             std::string("Kh->") + sg + " realized");
+    }
+  }
+
+  {
+    auto m = molsymm::analyze(methane());
+    expect(m.equivalence_sets.size() == 2, "Td methane 2 orbits");
+    m.select_subgroup("Cs");
+    expect(m.equivalence_sets.size() == 4, "Cs methane 4 orbits");
+    Eigen::MatrixXd H = Eigen::MatrixXd::Identity(15, 15);
+    H(3, 6) = H(6, 3) = 0.25;
+    expect_hessian_rebuild(m, H, "Cs subgroup methane");
+  }
+
+  {
+    auto make_linear_seed = [](int n) {
+      Eigen::MatrixXd H = Eigen::MatrixXd::Zero(3 * n, 3 * n);
+      for (int i = 0; i < n; ++i) {
+        H(3 * i, 3 * i) = 2.0 + 0.3 * i;
+        H(3 * i + 1, 3 * i + 1) = 2.0 + 0.3 * i;
+        H(3 * i + 2, 3 * i + 2) = 5.0 + 0.4 * i;
+      }
+      return H;
+    };
+    expect_hessian_rebuild(molsymm::analyze(co()), make_linear_seed(2), "CO Cinfv", 4);
+    expect_hessian_rebuild(molsymm::analyze(co2()), make_linear_seed(3), "CO2 Dinfh", 4);
+    auto co2_cinfv = molsymm::analyze(co2());
+    co2_cinfv.select_subgroup("Cinfv");
+    expect_hessian_rebuild(co2_cinfv, make_linear_seed(3), "CO2->Cinfv", 6);
+  }
+
+  {
+    auto sf6_a = molsymm::analyze(sf6());
+    auto d_sf6 = molsymm::unique_displacements(sf6_a, 1e-3);
+    for (const auto& ud : d_sf6.displacements) {
+      expect(ud.preserved_subgroup != "C2h" && ud.preserved_subgroup != "Ci" &&
+                 ud.preserved_subgroup != "Oh",
+             "SF6 single-atom displacement breaks inversion, got " + ud.preserved_subgroup);
+      if (ud.atom == 0) {
+        expect(ud.preserved_subgroup == "C4v", "SF6 central S displacement preserves C4v");
+      }
+    }
+    auto d_co2 = molsymm::unique_displacements(molsymm::analyze(co2()), 1e-3);
+    for (const auto& ud : d_co2.displacements) {
+      expect(ud.preserved_subgroup == ((ud.direction.z() > 0.5) ? "Cinfv" : "Cs"),
+             "CO2 displacement preserved_subgroup " + ud.preserved_subgroup);
+    }
+  }
+
+  {
+    molsymm::Molecule hod = water();
+    hod.atoms[1].mass = 2.01410178;
+    expect(molsymm::analyze(hod).point_group == "Cs", "HOD is Cs");
+
+    molsymm::Molecule c6h3d3 = benzene();
+    c6h3d3.atoms[6].mass = 2.01410178;
+    c6h3d3.atoms[8].mass = 2.01410178;
+    c6h3d3.atoms[10].mass = 2.01410178;
+    expect(molsymm::analyze(c6h3d3).point_group == "D3h", "1,3,5-C6H3D3 is D3h");
+  }
+
+  {
+    expect(throws_error([] {
+             molsymm::Tolerances bad;
+             bad.primary = -1e-3;
+             (void)molsymm::analyze(water(), bad);
+           }),
+           "negative primary tol throws");
+    expect(throws_error([] {
+             molsymm::Tolerances bad;
+             bad.max_axis_order = 0;
+             (void)molsymm::analyze(water(), bad);
+           }),
+           "zero max_axis_order throws");
+    expect(throws_error([] {
+             molsymm::Molecule nan_mol = water();
+             nan_mol.atoms[0].position.x() = std::numeric_limits<double>::quiet_NaN();
+             (void)molsymm::analyze(nan_mol);
+           }),
+           "NaN coordinate throws");
+  }
+
+  // >120-atom orbit exercises orbit_spans_r3 + spanning_seed_indices in detect.cpp.
+  {
+    constexpr int kN = 32;
+    constexpr double kR = 3.0;
+    constexpr double kTheta0 = 0.031;
+    constexpr double kZ0 = 1.2;
+    constexpr double kTwoPi = 6.28318530717958647692;
+    molsymm::Molecule d32h;
+    d32h.atoms.reserve(4 * kN);
+    for (int k = 0; k < kN; ++k) {
+      const double base = kTwoPi * static_cast<double>(k) / static_cast<double>(kN);
+      for (double sgn_t : {1.0, -1.0}) {
+        const double ang = base + sgn_t * kTheta0;
+        const double x = kR * std::cos(ang);
+        const double y = kR * std::sin(ang);
+        for (double sgn_z : {1.0, -1.0}) {
+          d32h.atoms.push_back({6, molsymm::Vec3(x, y, sgn_z * kZ0), 0.0});
+        }
+      }
+    }
+    molsymm::Tolerances tol;
+    tol.max_axis_order = kN;
+    const auto d32h_res = molsymm::analyze(d32h, tol);
+    expect(d32h_res.point_group == "D32h" && d32h_res.order == 128 &&
+               d32h_res.equivalence_sets.size() == 1 &&
+               d32h_res.equivalence_sets[0].atoms.size() == 128,
+           "128-atom D32h orbit via spanning_seed_indices");
   }
 }
 
