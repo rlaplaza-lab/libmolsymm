@@ -7,8 +7,8 @@ Shared conventions (units, frames, indices) are on the
 #include "molsymm/molsymm.hpp"
 ```
 
-Umbrella header re-exports `analysis`, `displacement`, `fragment`, `molecule`,
-`types`, `wyckoff`, `zmatrix`, `masses`, and `error`.
+Umbrella header re-exports `analysis`, `csm`, `displacement`, `fragment`,
+`molecule`, `types`, `wyckoff`, `zmatrix`, `masses`, and `error`.
 
 CMake consumers link against `molsymm::molsymm` (requires C++20 and Eigen 3.4+):
 
@@ -25,6 +25,7 @@ target_link_libraries(my_app PRIVATE molsymm::molsymm)
 | `Tolerances` | `primary` (Å, default `1e-3`), `angle`, `inertia`, `max_axis_order`, `max_group_order` |
 | `Analysis` | Result of `analyze`: `point_group`, `order`, `symmetry_number`, frame/original molecules, `equivalence_sets`, `operations`, `character_table`, `subgroups`, `rmsd`; `select_subgroup`, `symmetrize` (updates `molecule` in analysis frame), `frame_to_input` |
 | `Symmetrized` | Result of `symmetrize(...)`: `rmsd`, `positions` (input frame), optional `forces` (`3N`), `hessian` (`3N×3N`) |
+| `CsmOptions` / `CsmResult` | Options (`mass_weighted`, `n_orientations`, `exact_bucket_limit`) and result of `csm(...)`: `point_group`, `value` (`[0, 100]`), `rmsd`, `center`, `orientation`, `positions` (input frame), `operations` |
 | `DisplacementSet` | Symmetry-reduced `plus`/`minus` geometries (input frame), `gradient_from_energies`, `hessian_from_gradients` |
 | `Fragmentation` / `SubgroupAssembly` | Asymmetric-unit `representatives`, `copies`, `sites` (`free_axes`), and subgroup `pieces` |
 | `WyckoffSite` / `WyckoffPlan` | Cotton-frame special-position metadata (`projector`, `chamber`) and constructive `assemble` |
@@ -37,6 +38,7 @@ target_link_libraries(my_app PRIVATE molsymm::molsymm)
 | `analyze(mol, tol={})` | Detect point group → `Analysis` |
 | `molecule_from_zmatrix(rows)` / `zmatrix_positions(rows)` | Z-matrix → `Molecule` / positions |
 | `symmetrize(mol, point_group, forces*, hessian*, tol={})` | One-shot project → `Symmetrized` |
+| `csm(mol, point_group, options={})` | Continuous symmetry measure `S(G)` for any point group → `CsmResult` |
 | `unique_displacements(analysis, step=1e-3)` | → `DisplacementSet` with `plus` / `minus` |
 | `fragmentation(analysis)` / `reconstruct(frag, reps)` | Asymmetric unit ↔ full molecule |
 | `subgroup_assembly(analysis, name)` / `assemble(asm, pieces)` | Lower-symmetry assembly |
@@ -61,4 +63,5 @@ molsymm::Molecule full = molsymm::reconstruct(frag, reps);
 
 auto built = molsymm::assemble_from_au(
     "Oh", {16, 9}, {molsymm::Vec3::Zero(), molsymm::Vec3(0, 0, 1.56)}, {"1a", "6a"});
+auto measure = molsymm::csm(built.original, "D4h");
 ```

@@ -1755,6 +1755,7 @@ void test_helpers_and_errors() {
 void test_group_math();
 void test_c_api();
 void test_wyckoff();
+void test_csm();
 
 int main() {
   try {
@@ -1776,6 +1777,7 @@ int main() {
     test_group_math();
     test_c_api();
     test_wyckoff();
+    test_csm();
   } catch (const std::exception& ex) {
     std::cerr << "exception: " << ex.what() << "\n";
     return 1;

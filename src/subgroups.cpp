@@ -383,111 +383,6 @@ struct ParentTable {
   }
 };
 
-struct KindCounts {
-  int identity = 0;
-  int proper = 0;
-  int improper = 0;
-  int reflection = 0;
-  int inversion = 0;
-};
-
-KindCounts count_kinds_indexed(const std::vector<Operation>& parent,
-                               const std::vector<int>& indices) {
-  KindCounts c;
-  for (int idx : indices) {
-    switch (parent[static_cast<std::size_t>(idx)].kind) {
-    case OperationKind::Identity:
-      ++c.identity;
-      break;
-    case OperationKind::ProperRotation:
-      ++c.proper;
-      break;
-    case OperationKind::ImproperRotation:
-      ++c.improper;
-      break;
-    case OperationKind::Reflection:
-      ++c.reflection;
-      break;
-    case OperationKind::Inversion:
-      ++c.inversion;
-      break;
-    }
-  }
-  return c;
-}
-
-bool fingerprint_matches(const std::string& name, int n, const KindCounts& c) {
-  if (c.identity != 1) {
-    return false;
-  }
-  if (name == "Cs") {
-    return c.reflection == 1 && c.proper == 0 && c.improper == 0 && c.inversion == 0;
-  }
-  if (name == "Ci") {
-    return c.inversion == 1 && c.proper == 0 && c.improper == 0 && c.reflection == 0;
-  }
-  if (name == "T") {
-    return c.proper == 11 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
-  }
-  if (name == "Td") {
-    return c.proper == 11 && c.improper == 6 && c.reflection == 6 && c.inversion == 0;
-  }
-  if (name == "Th") {
-    return c.proper == 11 && c.improper == 8 && c.reflection == 3 && c.inversion == 1;
-  }
-  if (name == "O") {
-    return c.proper == 23 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
-  }
-  if (name == "Oh") {
-    return c.proper == 23 && c.improper == 14 && c.reflection == 9 && c.inversion == 1;
-  }
-  if (name == "I") {
-    return c.proper == 59 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
-  }
-  if (name == "Ih") {
-    return c.proper == 59 && c.improper == 44 && c.reflection == 15 && c.inversion == 1;
-  }
-  if (name.empty() || n < 2) {
-    return false;
-  }
-  if (name[0] == 'S') {
-    return c.proper + c.improper + c.inversion == n - 1 && c.reflection == 0;
-  }
-  if (name[0] == 'C') {
-    if (name.back() == 'v') {
-      return c.proper == n - 1 && c.reflection == n && c.improper == 0 && c.inversion == 0;
-    }
-    if (name.back() == 'h') {
-      if (n % 2 == 0) {
-        return c.proper == n - 1 && c.reflection == 1 && c.inversion == 1 && c.improper == n - 2;
-      }
-      return c.proper == n - 1 && c.reflection == 1 && c.inversion == 0 && c.improper == n - 1;
-    }
-    return c.proper == n - 1 && c.reflection == 0 && c.improper == 0 && c.inversion == 0;
-  }
-  if (name[0] == 'D') {
-    // Dn contributes 2n − 1 proper rotations (Cn powers + n perpendicular C2).
-    if (name.back() == 'h') {
-      if (n % 2 == 0) {
-        // Even Dnh: S_n / S_n^{n-1} only among Sn (i and σh are separate) → n − 2 impropers.
-        return c.proper == 2 * n - 1 && c.reflection == n + 1 && c.inversion == 1 &&
-               c.improper == n - 2;
-      }
-      return c.proper == 2 * n - 1 && c.reflection == n + 1 && c.inversion == 0 &&
-             c.improper == n - 1;
-    }
-    if (name.back() == 'd') {
-      if (n % 2 == 1) {
-        return c.proper == 2 * n - 1 && c.reflection == n && c.inversion == 1 &&
-               c.improper == n - 1;
-      }
-      return c.proper == 2 * n - 1 && c.reflection == n && c.inversion == 0 && c.improper == n;
-    }
-    return c.proper == 2 * n - 1 && c.reflection == 0 && c.improper == 0 && c.inversion == 0;
-  }
-  return false;
-}
-
 bool needs_principal_z(const std::string& name) {
   if (name.empty()) {
     return false;
@@ -605,7 +500,7 @@ bool try_realize(const std::string& name,
     done = m;
   }
   if (static_cast<int>(kept.size()) != expect ||
-      !fingerprint_matches(name, n, count_kinds_indexed(*table.parent, kept))) {
+      !detail::fingerprint_matches(name, n, detail::count_kinds_indexed(*table.parent, kept))) {
     return false;
   }
   out.clear();

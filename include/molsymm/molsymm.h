@@ -147,6 +147,19 @@ int molsymm_assemble_from_au(const char* point_group,
                              const char** site_labels,
                              molsymm_analysis** out);
 
+/* Continuous Symmetry Measure S(G) in [0, 100] for any point group G.
+   rmsd_out, xyz_out (length 3*n), and orientation_out (row-major 3x3) may be NULL. */
+int molsymm_csm(const int* atomic_numbers,
+                const double* xyz,
+                int n,
+                const char* point_group,
+                int mass_weighted,
+                int n_orientations,
+                double* value_out,
+                double* rmsd_out,
+                double* xyz_out,
+                double* orientation_out);
+
 #ifdef __cplusplus
 }
 #endif

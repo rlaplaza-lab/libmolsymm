@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <numeric>
+#include <set>
 #include <utility>
 
 namespace molsymm::detail {
@@ -366,11 +367,16 @@ void close_group(std::vector<Operation>& ops,
   }
 
   const int tag_cap = std::max(48, max_axis_order);
+  auto has_action = [&](const std::vector<int>& img, bool proper) {
+    return std::any_of(ops.begin(), ops.end(), [&](const Operation& existing) {
+      return (existing.matrix.determinant() > 0.0) == proper && existing.image == img;
+    });
+  };
   close_frontier(
       ops, matrix_tol, max_order, [&](const Operation& lhs, const Operation& rhs, Operation& neu) {
         if (!atoms.empty()) {
           neu.image = compose_or_match(atoms, by_z, lhs.image, rhs.image, neu.matrix, match_tol);
-          if (neu.image.empty()) {
+          if (neu.image.empty() || has_action(neu.image, neu.matrix.determinant() > 0.0)) {
             return false;
           }
         }
@@ -578,6 +584,707 @@ int dinfh_inversion_partner(const Analysis& a, int atom) {
     }
   }
   return partner;
+}
+
+namespace {
+
+void add_kind(KindCounts& c, OperationKind kind) {
+  switch (kind) {
+  case OperationKind::Identity:
+    ++c.identity;
+    break;
+  case OperationKind::ProperRotation:
+    ++c.proper;
+    break;
+  case OperationKind::ImproperRotation:
+    ++c.improper;
+    break;
+  case OperationKind::Reflection:
+    ++c.reflection;
+    break;
+  case OperationKind::Inversion:
+    ++c.inversion;
+    break;
+  }
+}
+
+} // namespace
+
+KindCounts count_kinds(const std::vector<Operation>& ops) {
+  KindCounts c;
+  for (const Operation& op : ops) {
+    add_kind(c, op.kind);
+  }
+  return c;
+}
+
+KindCounts count_kinds_indexed(const std::vector<Operation>& parent,
+                               const std::vector<int>& indices) {
+  KindCounts c;
+  for (int idx : indices) {
+    add_kind(c, parent[static_cast<std::size_t>(idx)].kind);
+  }
+  return c;
+}
+
+bool fingerprint_matches(const std::string& name, int n, const KindCounts& c) {
+  if (c.identity != 1) {
+    return false;
+  }
+  if (name == "C1") {
+    return c.proper == 0 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
+  }
+  if (name == "Cs") {
+    return c.reflection == 1 && c.proper == 0 && c.improper == 0 && c.inversion == 0;
+  }
+  if (name == "Ci") {
+    return c.inversion == 1 && c.proper == 0 && c.improper == 0 && c.reflection == 0;
+  }
+  if (name == "T") {
+    return c.proper == 11 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
+  }
+  if (name == "Td") {
+    return c.proper == 11 && c.improper == 6 && c.reflection == 6 && c.inversion == 0;
+  }
+  if (name == "Th") {
+    return c.proper == 11 && c.improper == 8 && c.reflection == 3 && c.inversion == 1;
+  }
+  if (name == "O") {
+    return c.proper == 23 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
+  }
+  if (name == "Oh") {
+    return c.proper == 23 && c.improper == 14 && c.reflection == 9 && c.inversion == 1;
+  }
+  if (name == "I") {
+    return c.proper == 59 && c.improper == 0 && c.reflection == 0 && c.inversion == 0;
+  }
+  if (name == "Ih") {
+    return c.proper == 59 && c.improper == 44 && c.reflection == 15 && c.inversion == 1;
+  }
+  if (name.empty() || n < 2) {
+    return false;
+  }
+  if (name[0] == 'S') {
+    return c.proper + c.improper + c.inversion == n - 1 && c.reflection == 0;
+  }
+  if (name[0] == 'C') {
+    if (name.back() == 'v') {
+      return c.proper == n - 1 && c.reflection == n && c.improper == 0 && c.inversion == 0;
+    }
+    if (name.back() == 'h') {
+      if (n % 2 == 0) {
+        return c.proper == n - 1 && c.reflection == 1 && c.inversion == 1 && c.improper == n - 2;
+      }
+      return c.proper == n - 1 && c.reflection == 1 && c.inversion == 0 && c.improper == n - 1;
+    }
+    return c.proper == n - 1 && c.reflection == 0 && c.improper == 0 && c.inversion == 0;
+  }
+  if (name[0] == 'D') {
+    if (name.back() == 'h') {
+      if (n % 2 == 0) {
+        return c.proper == 2 * n - 1 && c.reflection == n + 1 && c.inversion == 1 &&
+               c.improper == n - 2;
+      }
+      return c.proper == 2 * n - 1 && c.reflection == n + 1 && c.inversion == 0 &&
+             c.improper == n - 1;
+    }
+    if (name.back() == 'd') {
+      if (n % 2 == 1) {
+        return c.proper == 2 * n - 1 && c.reflection == n && c.inversion == 1 &&
+               c.improper == n - 1;
+      }
+      return c.proper == 2 * n - 1 && c.reflection == n && c.inversion == 0 && c.improper == n;
+    }
+    return c.proper == 2 * n - 1 && c.reflection == 0 && c.improper == 0 && c.inversion == 0;
+  }
+  return false;
+}
+
+bool operation_matches_atoms(const std::vector<Atom>& atoms, const Operation& op, double tol) {
+  const std::size_t n = atoms.size();
+  if (n == 0) {
+    return true;
+  }
+  if (op.image.size() != n) {
+    return false;
+  }
+  const double tol2 = tol * tol;
+  std::vector<char> seen(n, 0);
+  for (std::size_t a = 0; a < n; ++a) {
+    const int dst = op.image[a];
+    if (dst < 0 || static_cast<std::size_t>(dst) >= n || seen[static_cast<std::size_t>(dst)]) {
+      return false;
+    }
+    seen[static_cast<std::size_t>(dst)] = 1;
+    const auto udst = static_cast<std::size_t>(dst);
+    if (atoms[a].atomic_number != atoms[udst].atomic_number ||
+        std::abs(effective_atom_mass(atoms[a]) - effective_atom_mass(atoms[udst])) > kMassTol) {
+      return false;
+    }
+    if ((op.matrix * atoms[a].position - atoms[udst].position).squaredNorm() > tol2) {
+      return false;
+    }
+  }
+  return true;
+}
+
+namespace {
+
+bool composed_perm_matches(const Operation& lhs, const Operation& rhs, const Operation& prod) {
+  const std::size_t n = lhs.image.size();
+  if (n == 0) {
+    return true;
+  }
+  if (rhs.image.size() != n || prod.image.size() != n) {
+    return false;
+  }
+  for (std::size_t a = 0; a < n; ++a) {
+    const int mid = rhs.image[a];
+    if (mid < 0 || static_cast<std::size_t>(mid) >= n ||
+        lhs.image[static_cast<std::size_t>(mid)] != prod.image[a]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+double max_matrix_closure_error(const std::vector<Operation>& ops) {
+  double worst = 0.0;
+  const std::size_t h = ops.size();
+  for (std::size_t i = 0; i < h; ++i) {
+    for (std::size_t j = 0; j < h; ++j) {
+      const Mat3 prod = ops[i].matrix * ops[j].matrix;
+      double best = 1e18;
+      for (std::size_t k = 0; k < h; ++k) {
+        best = std::min(best, (prod - ops[k].matrix).norm());
+      }
+      worst = std::max(worst, best);
+    }
+  }
+  return worst;
+}
+
+double subgroup_symmetrize_rmsd(const std::vector<Atom>& atoms, const std::vector<Operation>& ops) {
+  const std::size_t n = atoms.size();
+  if (n == 0 || ops.empty()) {
+    return 0.0;
+  }
+  const double inv_g = 1.0 / static_cast<double>(ops.size());
+  std::vector<Vec3> avg(n, Vec3::Zero());
+  for (const Operation& op : ops) {
+    if (op.image.size() != n) {
+      return 1e18;
+    }
+    for (std::size_t j = 0; j < n; ++j) {
+      const auto i = static_cast<std::size_t>(op.image[j]);
+      avg[i] += op.matrix * atoms[j].position;
+    }
+  }
+  double sum = 0.0;
+  for (std::size_t i = 0; i < n; ++i) {
+    sum += (inv_g * avg[i] - atoms[i].position).squaredNorm();
+  }
+  return std::sqrt(sum / static_cast<double>(n));
+}
+
+std::vector<Mat3> candidate_cotton_frames(const std::vector<Operation>& ops,
+                                          const std::string& pg) {
+  std::vector<Mat3> frames;
+  auto push_unique = [&](const Mat3& R) {
+    for (const Mat3& existing : frames) {
+      if ((existing - R).norm() < 1e-6) {
+        return;
+      }
+    }
+    frames.push_back(R);
+  };
+  auto push_zx = [&](const Vec3& z, const Vec3& x) {
+    push_unique(basis_from_z_and_secondary(z, x));
+    push_unique(basis_from_z_and_secondary(-z, x));
+  };
+
+  if (pg == "C1" || pg == "Ci") {
+    push_unique(Mat3::Identity());
+    return frames;
+  }
+
+  const bool is_poly =
+      pg == "T" || pg == "Td" || pg == "Th" || pg == "O" || pg == "Oh" || pg == "I" || pg == "Ih";
+  std::vector<Vec3> z_cands;
+  if (pg == "Cs") {
+    for (const Operation& op : ops) {
+      if (op.kind == OperationKind::Reflection && op.axis.squaredNorm() > 1e-24) {
+        z_cands.push_back(op.axis.normalized());
+        break;
+      }
+    }
+  } else if (is_poly) {
+    const bool tetra = (pg == "T" || pg == "Td" || pg == "Th");
+    int target_n = 2;
+    if (pg == "O" || pg == "Oh") {
+      target_n = 4;
+    } else if (pg == "I" || pg == "Ih") {
+      target_n = 5;
+    }
+    for (const Operation& op : ops) {
+      if (op.kind == OperationKind::ProperRotation && op.axis.squaredNorm() > 1e-24 &&
+          (tetra ? is_half_turn_rotation(op) : (effective_rotation_order(op) == target_n))) {
+        z_cands.push_back(op.axis.normalized());
+        break;
+      }
+    }
+  } else if (pg == "D2" || pg == "D2h") {
+    for (const Operation& op : ops) {
+      if (is_half_turn_rotation(op) && op.axis.squaredNorm() > 1e-24) {
+        z_cands.push_back(op.axis.normalized());
+      }
+    }
+  } else if (pg == "D2d" || (!pg.empty() && pg[0] == 'S')) {
+    int best_s = 0;
+    Vec3 best = Vec3::UnitZ();
+    for (const Operation& op : ops) {
+      if (op.kind == OperationKind::ImproperRotation && op.axis.squaredNorm() > 1e-24 &&
+          op.order > best_s) {
+        best_s = op.order;
+        best = op.axis.normalized();
+      }
+    }
+    if (best_s > 0) {
+      z_cands.push_back(best);
+    }
+  } else {
+    int best_n = 1;
+    Vec3 best = Vec3::UnitZ();
+    for (const Operation& op : ops) {
+      if (op.kind == OperationKind::ProperRotation && op.axis.squaredNorm() > 1e-24 &&
+          effective_rotation_order(op) > best_n) {
+        best_n = effective_rotation_order(op);
+        best = op.axis.normalized();
+      }
+    }
+    if (best_n >= 2) {
+      z_cands.push_back(best);
+    }
+  }
+
+  for (const Vec3& z : z_cands) {
+    bool added_sec = false;
+    for (const Operation& op : ops) {
+      if (op.axis.squaredNorm() < 1e-24 || std::abs(op.axis.normalized().dot(z)) >= 0.2) {
+        continue;
+      }
+      if (!is_poly && op.kind == OperationKind::Reflection) {
+        const Vec3 x = op.axis.normalized().cross(z);
+        if (x.norm() > 1e-6) {
+          push_zx(z, x);
+          added_sec = true;
+        }
+      } else if (is_half_turn_rotation(op)) {
+        const Vec3 x = op.axis.normalized();
+        push_zx(z, x);
+        if (is_poly) {
+          push_zx(z, -x);
+        }
+        added_sec = true;
+      }
+    }
+    if (!added_sec) {
+      push_zx(z, Vec3::UnitX());
+    }
+  }
+  return frames;
+}
+
+} // namespace
+
+void dedupe_operations_by_action(std::vector<Operation>& ops,
+                                 const std::vector<Atom>& atoms,
+                                 double mat_tol) {
+  if (atoms.empty()) {
+    dedupe_operations(ops, mat_tol);
+    return;
+  }
+  auto action_sse = [&](const Operation& op) {
+    if (op.image.size() != atoms.size()) {
+      return 1e18;
+    }
+    double sse = 0.0;
+    for (std::size_t a = 0; a < atoms.size(); ++a) {
+      sse += (op.matrix * atoms[a].position - atoms[static_cast<std::size_t>(op.image[a])].position)
+                 .squaredNorm();
+    }
+    return sse;
+  };
+
+  std::vector<Operation> uniq;
+  std::vector<double> uniq_sse;
+  uniq.reserve(ops.size());
+  uniq_sse.reserve(ops.size());
+  for (Operation& op : ops) {
+    const bool proper = op.matrix.determinant() > 0.0;
+    const double sse = action_sse(op);
+    std::size_t hit = uniq.size();
+    for (std::size_t k = 0; k < uniq.size(); ++k) {
+      const bool same_action =
+          (uniq[k].matrix.determinant() > 0.0) == proper && uniq[k].image == op.image;
+      if (same_action || matrices_equal(uniq[k].matrix, op.matrix, mat_tol)) {
+        hit = k;
+        break;
+      }
+    }
+    if (hit == uniq.size()) {
+      uniq.push_back(std::move(op));
+      uniq_sse.push_back(sse);
+    } else if (uniq[hit].kind != OperationKind::Identity && sse < uniq_sse[hit] - 1e-18) {
+      uniq[hit] = std::move(op);
+      uniq_sse[hit] = sse;
+    }
+  }
+  ops.swap(uniq);
+}
+
+bool is_closed_finite_group(const std::vector<Operation>& ops,
+                            const std::string& point_group,
+                            int n_group,
+                            double mat_tol) {
+  const int expect = expected_group_order(point_group, n_group);
+  if (expect <= 0 || static_cast<int>(ops.size()) != expect) {
+    return false;
+  }
+  if (!fingerprint_matches(point_group, n_group, count_kinds(ops))) {
+    return false;
+  }
+  const std::size_t h = ops.size();
+  const double trace_tol = 3.0 * mat_tol;
+  std::vector<double> traces(h);
+  for (std::size_t i = 0; i < h; ++i) {
+    traces[i] = ops[i].matrix.trace();
+  }
+  for (std::size_t i = 0; i < h; ++i) {
+    for (std::size_t j = 0; j < h; ++j) {
+      const Mat3 prod = ops[i].matrix * ops[j].matrix;
+      const double tr = prod.trace();
+      bool matched = false;
+      for (std::size_t k = 0; k < h; ++k) {
+        if (std::abs(traces[k] - tr) <= trace_tol && matrices_equal(ops[k].matrix, prod, mat_tol) &&
+            composed_perm_matches(ops[i], ops[j], ops[k])) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool exactify_group_operations(std::vector<Operation>& ops,
+                               const std::string& point_group,
+                               const std::vector<Atom>& atoms,
+                               double primary_tol,
+                               double mat_tol) {
+  if (ops.empty()) {
+    return false;
+  }
+  const int n_group = parse_n(point_group);
+  const int expect = expected_group_order(point_group, n_group);
+  if (expect <= 0 || static_cast<int>(ops.size()) != expect ||
+      !fingerprint_matches(point_group, n_group, count_kinds(ops))) {
+    return false;
+  }
+
+  if (max_matrix_closure_error(ops) <= 1e-12) {
+    return is_closed_finite_group(ops, point_group, n_group, mat_tol);
+  }
+
+  if (expect > 240) {
+    return false;
+  }
+
+  std::vector<Operation> exact_ops;
+  try {
+    exact_ops = realize_point_group(point_group);
+  } catch (const Error&) {
+    return false;
+  }
+  if (exact_ops.size() != ops.size()) {
+    return false;
+  }
+
+  const std::size_t h = ops.size();
+  const double match_frob_tol = std::max(6.0 * mat_tol, 0.25);
+  const std::vector<Mat3> frames = candidate_cotton_frames(ops, point_group);
+
+  for (const Mat3& R_to_cotton : frames) {
+    Mat3 Q = R_to_cotton.transpose(); // Cotton -> analysis frame
+    std::vector<int> match(h, -1);
+    std::vector<char> used(h, 0);
+    bool bijection = true;
+    for (std::size_t i = 0; i < h; ++i) {
+      int best_k = -1;
+      double best_d = match_frob_tol;
+      for (std::size_t k = 0; k < h; ++k) {
+        if (used[k]) {
+          continue;
+        }
+        const Mat3 cand = Q * exact_ops[k].matrix * Q.transpose();
+        const double d = (cand - ops[i].matrix).norm();
+        if (d < best_d) {
+          best_d = d;
+          best_k = static_cast<int>(k);
+        }
+      }
+      if (best_k < 0) {
+        bijection = false;
+        break;
+      }
+      match[i] = best_k;
+      used[static_cast<std::size_t>(best_k)] = 1;
+    }
+    if (!bijection) {
+      continue;
+    }
+
+    // Refine Q in SO(3) to minimize sum_i ||Q G_i Q^T - O_i||_F^2.
+    for (int iter = 0; iter < 6; ++iter) {
+      Mat3 H = Mat3::Zero();
+      for (std::size_t i = 0; i < h; ++i) {
+        const Mat3& Gi = exact_ops[static_cast<std::size_t>(match[i])].matrix;
+        const Mat3& Oi = ops[i].matrix;
+        H.noalias() += Oi * Q * Gi.transpose() + Oi.transpose() * Q * Gi;
+      }
+      Eigen::JacobiSVD<Mat3> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
+      const Mat3& U = svd.matrixU();
+      const Mat3& V = svd.matrixV();
+      Mat3 D = Mat3::Identity();
+      if ((U * V.transpose()).determinant() < 0.0) {
+        D(2, 2) = -1.0;
+      }
+      Q = U * D * V.transpose();
+    }
+
+    std::vector<Operation> refined(h);
+    bool all_ok = true;
+    for (std::size_t i = 0; i < h; ++i) {
+      const Operation& ex = exact_ops[static_cast<std::size_t>(match[i])];
+      Operation& dst = refined[i];
+      dst = ex;
+      dst.matrix = Q * ex.matrix * Q.transpose();
+      dst.axis = Q * ex.axis;
+      if (dst.axis.squaredNorm() > 1e-24) {
+        dst.axis.normalize();
+      }
+      dst.image = ops[i].image;
+      if (!operation_matches_atoms(atoms, dst, 2.0 * primary_tol)) {
+        all_ok = false;
+        break;
+      }
+    }
+    if (all_ok && max_matrix_closure_error(refined) <= 1e-11 &&
+        is_closed_finite_group(refined, point_group, n_group, 1e-6)) {
+      ops = std::move(refined);
+      return true;
+    }
+  }
+  return false;
+}
+
+void extract_maximal_closed_subgroup(std::vector<Operation>& ops,
+                                     const std::vector<Atom>& atoms,
+                                     double primary_tol,
+                                     double mat_tol,
+                                     double angle_tol,
+                                     bool spherical) {
+  std::vector<Operation> pool;
+  pool.reserve(ops.size());
+  Operation identity_op;
+  identity_op.kind = OperationKind::Identity;
+  identity_op.matrix = Mat3::Identity();
+  identity_op.image.resize(atoms.size());
+  for (std::size_t a = 0; a < atoms.size(); ++a) {
+    identity_op.image[a] = static_cast<int>(a);
+  }
+  pool.push_back(identity_op);
+
+  for (const Operation& op : ops) {
+    if (op.kind != OperationKind::Identity && operation_matches_atoms(atoms, op, primary_tol)) {
+      pool.push_back(op);
+    }
+  }
+  dedupe_operations_by_action(pool, atoms, mat_tol);
+
+  const std::size_t m = pool.size();
+  if (m <= 1) {
+    ops = std::move(pool);
+    return;
+  }
+
+  // Exact partial Cayley table on pool: require exact permutation homomorphism and
+  // tolerate accumulated axis skew (exactify_group_operations enforces < 1e-11 afterward).
+  const double cayley_mat_tol = std::max(4.0 * mat_tol, 0.08);
+  const double trace_tol = 3.0 * cayley_mat_tol;
+  std::vector<int> mul(m * m, -1);
+  std::vector<double> traces(m);
+  for (std::size_t i = 0; i < m; ++i) {
+    traces[i] = pool[i].matrix.trace();
+  }
+  for (std::size_t i = 0; i < m; ++i) {
+    mul[i] = static_cast<int>(i);
+    mul[i * m] = static_cast<int>(i);
+  }
+  for (std::size_t i = 1; i < m; ++i) {
+    for (std::size_t j = 1; j < m; ++j) {
+      const Mat3 prod = pool[i].matrix * pool[j].matrix;
+      const double tr = prod.trace();
+      int best_k = -1;
+      double best_err = cayley_mat_tol + 1.0;
+      for (std::size_t k = 0; k < m; ++k) {
+        if (std::abs(traces[k] - tr) <= trace_tol &&
+            composed_perm_matches(pool[i], pool[j], pool[k])) {
+          const double err = (pool[k].matrix - prod).cwiseAbs().maxCoeff();
+          if (err <= cayley_mat_tol && err < best_err) {
+            best_err = err;
+            best_k = static_cast<int>(k);
+          }
+        }
+      }
+      mul[i * m + j] = best_k;
+    }
+  }
+
+  auto close_indices = [&](const std::vector<int>& seeds) -> std::vector<int> {
+    std::vector<char> in_set(m, 0);
+    std::vector<int> elems;
+    elems.reserve(m);
+    in_set[0] = 1;
+    elems.push_back(0);
+    for (int s : seeds) {
+      if (s > 0 && static_cast<std::size_t>(s) < m && !in_set[static_cast<std::size_t>(s)]) {
+        in_set[static_cast<std::size_t>(s)] = 1;
+        elems.push_back(s);
+      }
+    }
+    std::size_t done = 0;
+    while (done < elems.size()) {
+      const std::size_t cur = elems.size();
+      for (std::size_t i = 0; i < cur; ++i) {
+        const std::size_t j_start = (i < done) ? done : 0;
+        for (std::size_t j = j_start; j < cur; ++j) {
+          const int p =
+              mul[static_cast<std::size_t>(elems[i]) * m + static_cast<std::size_t>(elems[j])];
+          if (p < 0) {
+            return {};
+          }
+          if (!in_set[static_cast<std::size_t>(p)]) {
+            in_set[static_cast<std::size_t>(p)] = 1;
+            elems.push_back(p);
+          }
+        }
+      }
+      done = cur;
+    }
+    std::sort(elems.begin(), elems.end());
+    return elems;
+  };
+
+  std::vector<int> valid_elems;
+  std::vector<std::vector<int>> cyclic_reps;
+  std::set<std::vector<int>> seen_cyclic;
+  for (int i = 1; i < static_cast<int>(m); ++i) {
+    std::vector<int> cyc = close_indices({i});
+    if (!cyc.empty()) {
+      valid_elems.push_back(i);
+      if (seen_cyclic.insert(cyc).second) {
+        cyclic_reps.push_back(std::move(cyc));
+      }
+    }
+  }
+
+  std::vector<Operation> best_ops{identity_op};
+  double best_rmsd = 0.0;
+  std::string best_pg = "C1";
+  std::set<std::vector<int>> visited;
+  std::vector<std::vector<int>> valid_subgroups;
+
+  auto evaluate = [&](const std::vector<int>& indices) {
+    if (indices.size() <= 1 || !visited.insert(indices).second) {
+      return;
+    }
+    std::vector<Operation> sub;
+    sub.reserve(indices.size());
+    for (int idx : indices) {
+      sub.push_back(pool[static_cast<std::size_t>(idx)]);
+    }
+    const std::string pg = classify_operations(sub, false, spherical, angle_tol);
+    if (!exactify_group_operations(sub, pg, atoms, primary_tol, cayley_mat_tol)) {
+      return;
+    }
+    valid_subgroups.push_back(indices);
+    const double r = subgroup_symmetrize_rmsd(atoms, sub);
+    const bool better =
+        (sub.size() > best_ops.size()) ||
+        (sub.size() == best_ops.size() &&
+         (r < best_rmsd - 1e-12 || (std::abs(r - best_rmsd) <= 1e-12 && pg < best_pg)));
+    if (better) {
+      best_ops = std::move(sub);
+      best_rmsd = r;
+      best_pg = pg;
+    }
+  };
+
+  // 1-generator cyclic subgroups.
+  for (const std::vector<int>& cyc : cyclic_reps) {
+    evaluate(cyc);
+  }
+
+  // 2-generator closures (using one generator per distinct cyclic subgroup).
+  std::vector<int> gen_reps;
+  gen_reps.reserve(cyclic_reps.size());
+  for (const std::vector<int>& cyc : cyclic_reps) {
+    if (cyc.size() >= 2) {
+      gen_reps.push_back(cyc[1]);
+    }
+  }
+  for (std::size_t a = 0; a < gen_reps.size(); ++a) {
+    for (std::size_t b = a + 1; b < gen_reps.size(); ++b) {
+      const int ga = gen_reps[a];
+      const int gb = gen_reps[b];
+      if (mul[static_cast<std::size_t>(ga) * m + static_cast<std::size_t>(gb)] < 0) {
+        continue;
+      }
+      std::vector<int> closed = close_indices({ga, gb});
+      evaluate(closed);
+    }
+  }
+
+  // Iterated extension (handles 3-generator groups like Dnh, Th, Oh, Ih).
+  std::size_t head = 0;
+  while (head < valid_subgroups.size()) {
+    const std::vector<int> base = valid_subgroups[head++];
+    for (int h_elem : valid_elems) {
+      if (std::binary_search(base.begin(), base.end(), h_elem)) {
+        continue;
+      }
+      bool compat = true;
+      for (int s : base) {
+        if (mul[static_cast<std::size_t>(s) * m + static_cast<std::size_t>(h_elem)] < 0) {
+          compat = false;
+          break;
+        }
+      }
+      if (!compat) {
+        continue;
+      }
+      std::vector<int> seeds = base;
+      seeds.push_back(h_elem);
+      std::vector<int> extended = close_indices(seeds);
+      evaluate(extended);
+    }
+  }
+
+  ops = std::move(best_ops);
 }
 
 } // namespace molsymm::detail

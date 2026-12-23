@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -135,7 +136,15 @@ void expect_orthogonal(const molsymm::Analysis& a, const std::string& label) {
                ct.characters[static_cast<std::size_t>(i)][static_cast<std::size_t>(c)] *
                ct.characters[static_cast<std::size_t>(j)][static_cast<std::size_t>(c)];
       }
-      const double want = (i == j) ? static_cast<double>(a.order) : 0.0;
+      const bool real_complex_e = (i == j && ct.irrep_dims[static_cast<std::size_t>(i)] == 2 &&
+                                   (a.point_group == "T" || a.point_group == "Th" ||
+                                    (!a.point_group.empty() &&
+                                     (a.point_group[0] == 'S' ||
+                                      (a.point_group[0] == 'C' && a.point_group.back() != 'v')))));
+      double want = 0.0;
+      if (i == j) {
+        want = static_cast<double>(real_complex_e ? 2 * a.order : a.order);
+      }
       expect(std::abs(sum - want) < 1e-6,
              label + " orthogonality " + ct.irrep_names[static_cast<std::size_t>(i)] + "/" +
                  ct.irrep_names[static_cast<std::size_t>(j)] + " got " + std::to_string(sum));
@@ -757,6 +766,97 @@ void test_audit_regressions() {
   }
 }
 
+void check_closed_and_idempotent(const molsymm::Analysis& a, const std::string& label) {
+  const std::size_t h = a.operations.size();
+  expect(a.order == static_cast<int>(h) && h >= 1, label + " order matches ops.size");
+  double worst = 0.0;
+  for (std::size_t i = 0; i < h; ++i) {
+    for (std::size_t j = 0; j < h; ++j) {
+      const molsymm::Mat3 prod = a.operations[i].matrix * a.operations[j].matrix;
+      double best = 1e18;
+      bool perm_ok = false;
+      for (std::size_t k = 0; k < h; ++k) {
+        const double d = (prod - a.operations[k].matrix).norm();
+        if (d < best) {
+          best = d;
+          perm_ok = true;
+          for (std::size_t atom = 0; atom < a.operations[i].image.size(); ++atom) {
+            const int mid = a.operations[j].image[atom];
+            if (a.operations[i].image[static_cast<std::size_t>(mid)] !=
+                a.operations[k].image[atom]) {
+              perm_ok = false;
+              break;
+            }
+          }
+        }
+      }
+      worst = std::max(worst, best);
+      expect(perm_ok, label + " permutation homomorphism");
+    }
+  }
+  expect(worst < 1e-11, label + " exact matrix closure (" + std::to_string(worst) + ")");
+  expect_orthogonal(a, label);
+
+  molsymm::Analysis copy = a;
+  (void)copy.symmetrize();
+  molsymm::Molecule sym = copy.original;
+  for (int i = 0; i < sym.size(); ++i) {
+    sym.atoms[static_cast<std::size_t>(i)].position =
+        copy.frame_to_input(copy.molecule.atoms[static_cast<std::size_t>(i)].position);
+  }
+  molsymm::Tolerances tight;
+  tight.primary = 1e-6;
+  const auto re = molsymm::analyze(sym, tight);
+  expect(re.point_group == a.point_group || has_subgroup(re, a.point_group),
+         label + " symmetrize idempotent (got " + re.point_group + " vs " + a.point_group + ")");
+}
+
+void test_boundary_closure_and_exactification() {
+  // Perturbed C2v Pt8 boundary reproducer (formerly returned C2v with order 3 at primary=4e-3).
+  const std::vector<int> pt8_z(8, 78);
+  const std::vector<double> pt8_xyz{
+      1.3518267565599575,    -0.003078331910198034,   1.3009580639753089,
+      -1.3499303627723391,   0.0013182500241810684,   1.3003856292499985,
+      0.0018272586275861753, 1.3500317437591518,      -0.0005162294444924808,
+      0.0005804849213397179, -1.3495678931386623,     -0.00035683935740335096,
+      1.349752696178012,     0.0007194406781853278,   -1.299295684006138,
+      -1.3504939342302353,   -0.00036771372401999634, -1.3018067903895867,
+      0.0016792074674884705, 1.949775709121607,       2.1513372774304953,
+      0.0004174655938071864, -1.948056037225375,      2.151537109976128,
+  };
+  const molsymm::Molecule pt8(pt8_z, pt8_xyz);
+  for (double p : {1e-3, 2e-3, 4e-3, 6e-3, 8e-3, 2e-2}) {
+    molsymm::Tolerances tol;
+    tol.primary = p;
+    const auto a = molsymm::analyze(pt8, tol);
+    check_closed_and_idempotent(a, "Pt8 primary=" + std::to_string(p));
+    if (p == 4e-3) {
+      expect(a.point_group == "C2" && a.order == 2, "Pt8 primary=4e-3 closed C2 order 2");
+    } else if (p == 8e-3) {
+      expect(a.point_group == "C2v" && a.order == 4, "Pt8 primary=8e-3 closed C2v order 4");
+    }
+  }
+
+  // Perturbed boundary sweep across water (C2v), benzene (D6h), methane (Td), SF6 (Oh).
+  std::mt19937 rng(2026); // NOLINT(cert-msc32-c,cert-msc51-cpp) — reproducible test
+  std::normal_distribution<double> noise(0.0, 2e-3);
+  for (const auto& [name, base] : {std::pair<const char*, molsymm::Molecule>{"water", water()},
+                                   {"benzene", benzene()},
+                                   {"methane", methane()},
+                                   {"sf6", sf6()}}) {
+    molsymm::Molecule m = base;
+    for (auto& atom : m.atoms) {
+      atom.position += molsymm::Vec3(noise(rng), noise(rng), noise(rng));
+    }
+    for (double p : {2e-3, 4e-3, 8e-3, 2e-2}) {
+      molsymm::Tolerances tol;
+      tol.primary = p;
+      check_closed_and_idempotent(molsymm::analyze(m, tol),
+                                  std::string(name) + " boundary p=" + std::to_string(p));
+    }
+  }
+}
+
 } // namespace
 
 void test_group_math() {
@@ -767,6 +867,7 @@ void test_group_math() {
   test_cubic_subgroups();
   test_co2_subgroup_projection();
   test_audit_regressions();
+  test_boundary_closure_and_exactification();
   if (g_failed) {
     throw std::runtime_error(std::to_string(g_failed) + " group-math failures (" +
                              std::to_string(g_passed) + " checks passed)");

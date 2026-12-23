@@ -596,4 +596,36 @@ NB_MODULE(molsymm, m) {
       nb::arg("numbers"),
       nb::arg("positions"),
       nb::arg("site_labels"));
+
+  nb::class_<molsymm::CsmResult>(m, "CsmResult")
+      .def_ro("point_group", &molsymm::CsmResult::point_group)
+      .def_ro("value", &molsymm::CsmResult::value)
+      .def_ro("rmsd", &molsymm::CsmResult::rmsd)
+      .def_prop_ro(
+          "positions",
+          [](const molsymm::CsmResult& r) { return cast_move(positions_to_rows(r.positions)); })
+      .def_prop_ro("orientation", [](const molsymm::CsmResult& r) {
+        return cast_move(matrix_to_numpy(r.orientation));
+      });
+
+  m.def(
+      "csm",
+      [](const std::vector<int>& numbers,
+         const nb::object& positions,
+         const std::string& point_group,
+         bool mass_weighted,
+         int n_orientations,
+         int exact_bucket_limit) {
+        molsymm::CsmOptions opts;
+        opts.mass_weighted = mass_weighted;
+        opts.n_orientations = n_orientations;
+        opts.exact_bucket_limit = exact_bucket_limit;
+        return molsymm::csm(make_molecule(numbers, positions), point_group, opts);
+      },
+      nb::arg("numbers"),
+      nb::arg("positions"),
+      nb::arg("point_group"),
+      nb::arg("mass_weighted") = false,
+      nb::arg("n_orientations") = 64,
+      nb::arg("exact_bucket_limit") = 8);
 }

@@ -17,8 +17,8 @@ out = molsymm.symmetrize(numbers, positions, "C2v", forces=forces)
 
 Analysis-frame helpers (`frame_xyz`, `operations`) use the Cotton /
 principal-axis frame. `Analysis.symmetrize`, displacements, reconstruct,
-assemble, and module-level `symmetrize` return the **original input frame**.
-Fragmentation indices are 0-based.
+assemble, `csm`, and module-level `symmetrize` return the **original input
+frame**. Fragmentation indices are 0-based.
 
 ## Functions
 
@@ -27,6 +27,10 @@ Fragmentation indices are 0-based.
       heading_level: 3
 
 ::: molsymm.symmetrize
+    options:
+      heading_level: 3
+
+::: molsymm.csm
     options:
       heading_level: 3
 
@@ -67,6 +71,10 @@ Fragmentation indices are 0-based.
       heading_level: 3
 
 ::: molsymm.Symmetrized
+    options:
+      heading_level: 3
+
+::: molsymm.CsmResult
     options:
       heading_level: 3
 
@@ -124,4 +132,10 @@ Fragmentation indices are 0-based.
 
 ```python
 --8<-- "tests/test_python_types.py:wyckoff"
+```
+
+### Continuous symmetry measure
+
+```python
+--8<-- "tests/test_python_types.py:csm"
 ```

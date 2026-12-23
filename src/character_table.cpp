@@ -455,13 +455,13 @@ std::string family(const std::string& name) {
   return name;
 }
 
-int rotation_power_from_matrix(const Operation& op, bool canonicalize_axis) {
+int rotation_power_from_matrix(const Operation& op, bool canonicalize) {
   if (op.order <= 1 ||
       (op.kind != OperationKind::ProperRotation && op.kind != OperationKind::ImproperRotation)) {
     return 0;
   }
   Vec3 axis = (op.axis.norm() > 1e-12) ? op.axis.normalized() : Vec3::UnitZ();
-  if (canonicalize_axis) {
+  if (canonicalize) {
     dominant_positive(axis);
   }
   Mat3 M = op.matrix;

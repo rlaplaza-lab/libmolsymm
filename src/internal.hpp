@@ -497,6 +497,43 @@ std::vector<std::string> constructive_subgroups(const std::string& name, int n);
 
 int expected_group_order(const std::string& name, int n);
 
+struct KindCounts {
+  int identity = 0;
+  int proper = 0;
+  int improper = 0;
+  int reflection = 0;
+  int inversion = 0;
+};
+
+KindCounts count_kinds(const std::vector<Operation>& ops);
+KindCounts count_kinds_indexed(const std::vector<Operation>& parent,
+                               const std::vector<int>& indices);
+bool fingerprint_matches(const std::string& name, int n, const KindCounts& c);
+
+bool operation_matches_atoms(const std::vector<Atom>& atoms, const Operation& op, double tol);
+
+void dedupe_operations_by_action(std::vector<Operation>& ops,
+                                 const std::vector<Atom>& atoms,
+                                 double mat_tol);
+
+bool is_closed_finite_group(const std::vector<Operation>& ops,
+                            const std::string& point_group,
+                            int n_group,
+                            double mat_tol);
+
+bool exactify_group_operations(std::vector<Operation>& ops,
+                               const std::string& point_group,
+                               const std::vector<Atom>& atoms,
+                               double primary_tol,
+                               double mat_tol);
+
+void extract_maximal_closed_subgroup(std::vector<Operation>& ops,
+                                     const std::vector<Atom>& atoms,
+                                     double primary_tol,
+                                     double mat_tol,
+                                     double angle_tol,
+                                     bool spherical);
+
 void close_group_abstract(std::vector<Operation>& ops, double matrix_tol, int max_order);
 std::vector<Operation> realize_point_group(const std::string& name);
 

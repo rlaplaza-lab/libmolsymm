@@ -14,7 +14,7 @@ module molsymm
   public :: ms_wyckoff_site_label, ms_wyckoff_site_multiplicity, ms_wyckoff_site_dof
   public :: ms_wyckoff_plans_nsites, ms_release_wyckoff_plans, ms_wyckoff_n_plans
   public :: ms_wyckoff_plan_n_orbits, ms_wyckoff_plan_orbit_label
-  public :: ms_assemble_from_au
+  public :: ms_assemble_from_au, ms_csm
 
   type, bind(c) :: ms_zatom
     integer(c_int) :: atomic_number
@@ -380,6 +380,18 @@ interface
     type(c_ptr), intent(in) :: labels(*)
     type(c_ptr), intent(out) :: out
     integer(c_int) :: molsymm_assemble_from_au
+  end function
+
+  function molsymm_csm(z, xyz, n, pg, mass_weighted, n_orientations, value_out, rmsd_out, &
+      xyz_out, orientation_out) bind(c, name="molsymm_csm")
+    import :: c_int, c_double, c_ptr, c_char
+    integer(c_int), intent(in) :: z(*)
+    real(c_double), intent(in) :: xyz(*)
+    integer(c_int), value :: n, mass_weighted, n_orientations
+    character(kind=c_char), intent(in) :: pg(*)
+    real(c_double), intent(out) :: value_out
+    type(c_ptr), value :: rmsd_out, xyz_out, orientation_out
+    integer(c_int) :: molsymm_csm
   end function
 end interface
 
@@ -1082,6 +1094,62 @@ contains
       label_ptrs(i) = c_loc(clabels(1, i))
     end do
     status = molsymm_assemble_from_au(cname, z_pack, flat, int(norb, c_int), label_ptrs, handle)
+  end subroutine
+
+  subroutine ms_csm(z, xyz, point_group, value, status, rmsd, xyz_out, mass_weighted, &
+      n_orientations)
+    integer(c_int), intent(in) :: z(:)
+    real(c_double), intent(in) :: xyz(:,:)
+    character(len=*), intent(in) :: point_group
+    real(c_double), intent(out) :: value
+    integer(c_int), intent(out) :: status
+    real(c_double), intent(out), optional, target :: rmsd
+    real(c_double), intent(out), optional :: xyz_out(:,:)
+    logical, intent(in), optional :: mass_weighted
+    integer(c_int), intent(in), optional :: n_orientations
+    character(kind=c_char), allocatable :: cname(:)
+    real(c_double), allocatable :: flat(:)
+    real(c_double), allocatable, target :: flat_out(:)
+    integer(c_int), allocatable :: z_pack(:)
+    type(c_ptr) :: prmsd, pxyz
+    integer(c_int) :: mw, nori
+    integer :: n
+    value = 0.0d0
+    n = size(z)
+    if (n <= 0 .or. size(xyz, 1) /= 3 .or. size(xyz, 2) /= n) then
+      status = -1_c_int
+      return
+    end if
+    if (present(xyz_out)) then
+      if (size(xyz_out, 1) /= 3 .or. size(xyz_out, 2) /= n) then
+        status = -1_c_int
+        return
+      end if
+      allocate(flat_out(3 * n))
+      pxyz = c_loc(flat_out(1))
+    else
+      pxyz = c_null_ptr
+    end if
+    if (present(rmsd)) then
+      prmsd = c_loc(rmsd)
+    else
+      prmsd = c_null_ptr
+    end if
+    mw = 0_c_int
+    if (present(mass_weighted)) then
+      if (mass_weighted) mw = 1_c_int
+    end if
+    nori = 0_c_int
+    if (present(n_orientations)) nori = n_orientations
+    cname = to_c_str(point_group)
+    allocate(z_pack(n))
+    z_pack = z
+    call pack_xyz(xyz, n, flat)
+    status = molsymm_csm(z_pack, flat, int(n, c_int), cname, mw, nori, value, prmsd, pxyz, &
+        c_null_ptr)
+    if (status == 0 .and. present(xyz_out)) then
+      call unpack_xyz(flat_out, n, xyz_out)
+    end if
   end subroutine
 
 end module molsymm

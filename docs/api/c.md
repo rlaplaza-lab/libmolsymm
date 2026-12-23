@@ -29,9 +29,13 @@ thread-local message. Free with `molsymm_free`, `molsymm_free_displacements`,
 | `molsymm_n_subgroups` / `molsymm_subgroup_name` / `molsymm_select_subgroup` | Subgroups |
 | `molsymm_symmetrize(a, &rmsd, xyz_out)` | Symmetrize analysis geometry |
 | `molsymm_symmetrize_data(...)` | One-shot geometry ± forces ± Hessian |
+| `molsymm_csm(z, xyz, n, pg, mass_weighted, n_orientations, &value, rmsd_out, xyz_out, orient_out)` | Continuous symmetry measure `S(G)` in `[0, 100]` |
 
 `molsymm_symmetrize_data`: `xyz` / `forces` length `3*n`; `hessian` row-major
 `3n×3n`. Pass `NULL` to skip optional arrays.
+`molsymm_csm`: `mass_weighted` is `0` (standard unweighted) or non-zero; pass
+`n_orientations <= 0` for the default (`64`). `rmsd_out`, `xyz_out` (`3*n`,
+input frame), and `orient_out` (row-major `3×3`) may be `NULL`.
 
 ## Displacements
 

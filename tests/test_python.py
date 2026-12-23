@@ -426,6 +426,36 @@ def test_regressions_and_kwargs() -> None:
     padded[::2] = positions
     assert molsymm.analyze([8, 1, 1], padded[::2]).point_group == "C2v"
 
+    # Perturbed C2v boundary: must stay closed with exact order and idempotent symmetrize().
+    pt8 = np.array(
+        [
+            [1.3518267565599575, -0.003078331910198034, 1.3009580639753089],
+            [-1.3499303627723391, 0.0013182500241810684, 1.3003856292499985],
+            [0.0018272586275861753, 1.3500317437591518, -0.0005162294444924808],
+            [0.0005804849213397179, -1.3495678931386623, -0.00035683935740335096],
+            [1.349752696178012, 0.0007194406781853278, -1.299295684006138],
+            [-1.3504939342302353, -0.00036771372401999634, -1.3018067903895867],
+            [0.0016792074674884705, 1.949775709121607, 2.1513372774304953],
+            [0.0004174655938071864, -1.948056037225375, 2.151537109976128],
+        ],
+        dtype=np.float64,
+    )
+    a4 = molsymm.analyze([78] * 8, pt8, primary=0.004)
+    assert a4.point_group == "C2" and a4.order == 2 and len(a4.operations) == 2
+    _, xyz4 = a4.symmetrize()
+    assert molsymm.analyze([78] * 8, xyz4, primary=1e-6).point_group == "C2"
+    a8 = molsymm.analyze([78] * 8, pt8, primary=0.008)
+    assert a8.point_group == "C2v" and a8.order == 4 and len(a8.operations) == 4
+    _, xyz8 = a8.symmetrize()
+    assert molsymm.analyze([78] * 8, xyz8, primary=1e-6).point_group == "C2v"
+
+    # Continuous symmetry measures (exact zero, analytical 100/3, and projection check).
+    tet = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], dtype=np.float64)
+    assert molsymm.csm([1, 1, 1, 1], tet, "Td").value < 1e-8
+    c_d4h = molsymm.csm([1, 1, 1, 1], tet, "D4h")
+    assert abs(c_d4h.value - 100.0 / 3.0) < 1e-4
+    assert molsymm.analyze([1, 1, 1, 1], c_d4h.positions, primary=1e-4).point_group == "D4h"
+
 
 def _ops_permute(a: molsymm.Analysis, tol: float) -> bool:
     ops = a.operations

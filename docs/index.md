@@ -1,8 +1,9 @@
 # libmolsymm
 
 Point-group detection, character tables, subgroups, symmetrization,
-asymmetric-unit reconstruction, constructive Wyckoff assembly from a group
-label and site plan, and symmetry-reduced finite-difference displacements.
+continuous symmetry measures, asymmetric-unit reconstruction, constructive
+Wyckoff assembly from a group label and site plan, and symmetry-reduced
+finite-difference displacements.
 C++20 core with C, Python, and Fortran bindings.
 
 API reference: [Python](api/python.md), [C++](api/cpp.md), [C](api/c.md),
@@ -44,8 +45,8 @@ The CMake package name is `Molsymm` (lowercase `molsymm` is also accepted); the
 Analysis places the molecule in a Cotton / principal-axis frame with the
 center of mass at the origin (`Analysis::symmetrize()` in C++ updates
 `Analysis::molecule` in that frame; map back via `frame_to_input`). One-shot
-`symmetrize`, C/Python/Fortran `symmetrize`, displacement, and reconstruct
-outputs are returned in the **original input frame**.
+`symmetrize`, `csm`, C/Python/Fortran `symmetrize`, displacement, and
+reconstruct outputs are returned in the **original input frame**.
 
 ## Errors
 

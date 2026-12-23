@@ -6,8 +6,9 @@
 [![Docs](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://rlaplaza-lab.github.io/libmolsymm/)
 
 Point-group detection, character tables, subgroups, symmetrization,
-asymmetric-unit reconstruction, constructive Wyckoff assembly from a group
-label and site plan, and symmetry-reduced finite-difference displacements.
+continuous symmetry measures, asymmetric-unit reconstruction, constructive
+Wyckoff assembly from a group label and site plan, and symmetry-reduced
+finite-difference displacements.
 C++20 core with C, Python, and Fortran bindings. Coordinates are ångströms;
 Z-matrix angles are radians (1-based indices, `0` unused).
 **[API docs](https://rlaplaza-lab.github.io/libmolsymm/)** cover all bindings.
@@ -32,6 +33,10 @@ a.symmetrize();  // updates frame geometry; RMS in a.rmsd
 // Project geometry + optional forces / Hessian onto a named point group:
 auto s = molsymm::symmetrize(mol, "C2v", &forces, &hessian);
 // s.rmsd, s.positions, s.forces, s.hessian
+
+// Continuous symmetry measure S(G) in [0, 100] and nearest G-symmetric geometry:
+auto m = molsymm::csm(mol, "D4h");
+// m.value, m.rmsd, m.positions, m.orientation, m.operations
 
 auto d = molsymm::unique_displacements(a, 1e-3);
 // d.plus / d.minus → evaluate energies or gradients
@@ -78,6 +83,9 @@ molsymm_symmetrize(a, &rmsd, xyz_out);
 /* Or one-shot: geometry + optional forces / Hessian (NULL to skip): */
 molsymm_symmetrize_data(z, xyz, n, "C2v", 1e-2, forces, hessian,
                         &rmsd, xyz_out, forces_out, hessian_out);
+/* Continuous symmetry measure S(G) in [0, 100] (NULL to skip optional outputs): */
+double csm_val;
+molsymm_csm(z, xyz, n, "D4h", 0, 64, &csm_val, &rmsd, xyz_out, NULL);
 
 molsymm_displacements* d = NULL;
 molsymm_unique_displacements(a, 1e-3, &d);
@@ -134,6 +142,8 @@ rms, xyz = a.symmetrize()
 forces = np.zeros_like(positions)
 out = molsymm.symmetrize([8, 1, 1], positions, "C2v", forces=forces, primary=1e-2)
 # out.rmsd; np.asarray(out.positions) is (n,3); forces / hessian are None when omitted
+measure = molsymm.csm([8, 1, 1], positions, "Dinfh")
+# measure.value in [0, 100], measure.rmsd, measure.positions (n,3), measure.orientation (3,3)
 d = a.displacements(step=1e-3)  # d.n, d.plus, d.minus
 # d.gradient_from_energies(ep, em); d.hessian_from_gradients(gp, gm)
 
@@ -160,6 +170,8 @@ call ms_symmetrize(handle, xyz_out, rmsd, status)
 ! Or one-shot with optional forces / hessian:
 call ms_symmetrize_data(z, xyz, "C2v", xyz_out, rmsd, status, &
                         forces=forces, forces_out=forces_out, primary=1.0d-2)
+! Continuous symmetry measure S(G) in [0, 100]:
+call ms_csm(z, xyz, "Dinfh", csm_val, status, rmsd=rmsd, xyz_out=xyz_out)
 call ms_unique_displacements(handle, 1.0d-3, dhandle, status)
 call ms_n_displacements(dhandle, nd, status)
 call ms_displacement_geometry(dhandle, i, 1, xyz_p, status)  ! 1=+ / 0=-

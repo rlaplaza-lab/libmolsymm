@@ -38,7 +38,7 @@ def _assert_f64(arr: object, shape: tuple[int, ...]) -> Float64Array:
 
 
 def test_analyze_array_returns() -> None:
-    assert isinstance(molsymm.__version__, str) and molsymm.__version__ == "3.2.0"
+    assert isinstance(molsymm.__version__, str) and molsymm.__version__ == "3.3.0"
     numbers, positions = _water()
     a = molsymm.analyze(numbers, positions)
     assert a.point_group == "C2v"
@@ -205,6 +205,20 @@ def test_select_subgroup() -> None:
     assert a.point_group == "Cs" and a.order == 2
 
 
+def test_csm_types() -> None:
+    numbers, positions = _water()
+    # --8<-- [start:csm]
+    res = molsymm.csm(numbers, positions, "C2v")
+    value: float = res.value
+    nearest = res.positions
+    # --8<-- [end:csm]
+    assert res.point_group == "C2v"
+    assert isinstance(value, float) and value < 1e-8
+    assert isinstance(res.rmsd, float) and res.rmsd < 1e-8
+    _assert_f64(nearest, (3, 3))
+    _assert_f64(res.orientation, (3, 3))
+
+
 if __name__ == "__main__":
     test_analyze_array_returns()
     test_symmetrize_method_and_module()
@@ -213,4 +227,5 @@ if __name__ == "__main__":
     test_wyckoff()
     test_zmatrix()
     test_select_subgroup()
+    test_csm_types()
     print("python types ok")

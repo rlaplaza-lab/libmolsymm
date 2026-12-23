@@ -384,6 +384,22 @@ void test_c_api_wyckoff() {
     expect(molsymm_n_atoms(a, &n) == 0 && n == 7, "assemble_from_au n=7");
     molsymm_free(a);
   }
+
+  // CSM C API: tetrahedron -> D4h == 100/3, exact Td == 0, null/invalid guards.
+  const int tet_z[4] = {1, 1, 1, 1};
+  const double tet_xyz[12] = {1, 1, 1, 1, -1, -1, -1, 1, -1, -1, -1, 1};
+  double val = -1.0;
+  double rmsd = -1.0;
+  double xyz_out[12] = {};
+  double orient[9] = {};
+  expect(molsymm_csm(tet_z, tet_xyz, 4, "Td", 0, 0, &val, &rmsd, xyz_out, orient) == 0 &&
+             val < 1e-8 && rmsd < 1e-8,
+         "csm Td == 0");
+  expect(molsymm_csm(tet_z, tet_xyz, 4, "D4h", 0, 64, &val, &rmsd, xyz_out, orient) == 0 &&
+             std::abs(val - 100.0 / 3.0) < 1e-4,
+         "csm tet D4h == 100/3");
+  expect(molsymm_csm(nullptr, tet_xyz, 4, "Td", 0, 0, &val, nullptr, nullptr, nullptr) != 0,
+         "csm null z fails");
 }
 
 } // namespace

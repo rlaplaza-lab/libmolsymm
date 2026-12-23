@@ -255,6 +255,21 @@ program test_fortran
     end if
   end block
 
+  block
+    integer(c_int) :: tet_z(4)
+    real(c_double) :: tet_xyz(3,4), csm_xyz(3,4), csm_val, csm_rms
+    tet_z = [1_c_int, 1_c_int, 1_c_int, 1_c_int]
+    tet_xyz(:,1) = [1.0d0, 1.0d0, 1.0d0]
+    tet_xyz(:,2) = [1.0d0, -1.0d0, -1.0d0]
+    tet_xyz(:,3) = [-1.0d0, 1.0d0, -1.0d0]
+    tet_xyz(:,4) = [-1.0d0, -1.0d0, 1.0d0]
+    call ms_csm(tet_z, tet_xyz, "D4h", csm_val, status, rmsd=csm_rms, xyz_out=csm_xyz)
+    if (status /= 0 .or. abs(csm_val - 100.0d0 / 3.0d0) > 1.0d-4 .or. csm_rms <= 0.0d0) then
+      print *, "ms_csm D4h failed", status, csm_val
+      nfail = nfail + 1
+    end if
+  end block
+
   ! --- smoke manifest ---
   call get_environment_variable("MOLSYMM_TEST_DATA_DIR", data_dir, status=ios)
   if (len_trim(data_dir) == 0) then

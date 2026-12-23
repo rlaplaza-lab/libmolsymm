@@ -726,4 +726,48 @@ int molsymm_assemble_from_au(const char* point_group,
   });
 }
 
+int molsymm_csm(const int* atomic_numbers,
+                const double* xyz,
+                int n,
+                const char* point_group,
+                int mass_weighted,
+                int n_orientations,
+                double* value_out,
+                double* rmsd_out,
+                double* xyz_out,
+                double* orientation_out) {
+  return guard([&] {
+    if (!atomic_numbers || !xyz || n <= 0 || !point_group || !value_out) {
+      throw molsymm::Error("invalid arguments");
+    }
+    const auto un = static_cast<std::size_t>(n);
+    molsymm::Molecule mol(std::span<const int>(atomic_numbers, un),
+                          std::span<const double>(xyz, 3 * un));
+    molsymm::CsmOptions opts;
+    opts.mass_weighted = (mass_weighted != 0);
+    if (n_orientations > 0) {
+      opts.n_orientations = n_orientations;
+    }
+    const molsymm::CsmResult res = molsymm::csm(mol, point_group, opts);
+    *value_out = res.value;
+    if (rmsd_out) {
+      *rmsd_out = res.rmsd;
+    }
+    if (xyz_out) {
+      for (std::size_t i = 0; i < un; ++i) {
+        xyz_out[3 * i] = res.positions[i].x();
+        xyz_out[3 * i + 1] = res.positions[i].y();
+        xyz_out[3 * i + 2] = res.positions[i].z();
+      }
+    }
+    if (orientation_out) {
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+          orientation_out[3 * r + c] = res.orientation(r, c);
+        }
+      }
+    }
+  });
+}
+
 } // extern "C"

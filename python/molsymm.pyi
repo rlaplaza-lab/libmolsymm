@@ -706,3 +706,82 @@ def assemble_from_au(
     RuntimeError
         If inputs mismatch, a position is off-stratum, or distinct orbits collide.
     """
+
+class CsmResult:
+    """Result of a Continuous Symmetry Measure calculation.
+
+    Returned by ``csm``. Holds the Avnir-Zabrodsky measure ``value`` in
+    ``[0, 100]``, the RMS deviation ``rmsd`` (Å), and the nearest exact
+    ``point_group``-symmetric geometry in the original input frame.
+
+    Attributes
+    ----------
+    point_group : str
+        Target Schönflies point-group label.
+    value : float
+        Continuous symmetry measure ``S(G)`` in ``[0, 100]`` (``0.0`` when exact).
+    rmsd : float
+        RMS deviation (Å) to the nearest exact ``G``-symmetric geometry.
+    """
+
+    point_group: str
+    """Target Schönflies point-group label."""
+    value: float
+    """Continuous symmetry measure ``S(G)`` in ``[0, 100]``."""
+    rmsd: float
+    """RMS deviation (Å) to the nearest exact ``G``-symmetric geometry."""
+
+    @property
+    def positions(self) -> Float64Array:
+        """Nearest exact ``G``-symmetric geometry in the input frame, shape ``(n, 3)``."""
+
+    @property
+    def orientation(self) -> Float64Array:
+        """Rotation ``(3, 3)`` mapping centered input coordinates to the canonical Cotton frame."""
+
+def csm(
+    numbers: Sequence[int],
+    positions: ArrayLike,
+    point_group: str,
+    mass_weighted: bool = False,
+    n_orientations: int = 64,
+    exact_bucket_limit: int = 8,
+) -> CsmResult:
+    """Compute the Continuous Symmetry Measure ``S(G)`` for any point group ``G``.
+
+    Supports all finite point groups (``C1``, ``Cs``, ``Ci``, ``Cn``, ``Cnv``,
+    ``Cnh``, ``Dn``, ``Dnh``, ``Dnd``, ``Sn``, ``T``, ``Td``, ``Th``, ``O``,
+    ``Oh``, ``I``, ``Ih``) as well as infinite groups (``Cinfv``, ``Dinfh``,
+    ``Kh``).
+
+    Parameters
+    ----------
+    numbers : sequence of int
+        Atomic numbers, length ``n``.
+    positions : array_like
+        Cartesian coordinates in Å, shape ``(n, 3)`` (or ``(3, n)`` when
+        ``n != 3``).
+    point_group : str
+        Target Schönflies point-group label (e.g. ``"D4h"``, ``"Td"``, ``"Oh"``).
+    mass_weighted : bool, optional
+        If ``True``, center at the center of mass and weight deviations by
+        atomic mass. Default ``False`` (standard unweighted Avnir-Zabrodsky CSM).
+    n_orientations : int, optional
+        Deterministic ``SO(3)`` / ``S^2`` multi-start orientation budget.
+        Default ``64``.
+    exact_bucket_limit : int, optional
+        Maximum single-species atom count for exact branch-and-bound Wyckoff
+        orbit search (``0`` disables). Default ``8``.
+
+    Returns
+    -------
+    CsmResult
+        Measure ``value`` in ``[0, 100]``, ``rmsd``, nearest exact
+        ``G``-symmetric ``positions`` (input frame), and frame ``orientation``.
+
+    Raises
+    ------
+    RuntimeError
+        If the molecule is empty, coordinates are non-finite, ``point_group``
+        is unknown, or options are invalid.
+    """

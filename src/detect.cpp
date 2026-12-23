@@ -95,6 +95,14 @@ struct AxisOrder {
   std::vector<int> image;
 };
 
+std::vector<int> step_perm(const std::vector<int>& cur, const std::vector<int>& gen) {
+  std::vector<int> next(cur.size());
+  for (std::size_t i = 0; i < cur.size(); ++i) {
+    next[i] = gen[static_cast<std::size_t>(cur[i])];
+  }
+  return next;
+}
+
 AxisOrder highest_order_on_axis(const std::vector<Atom>& atoms,
                                 const detail::ElementIndex& by_z,
                                 const Vec3& axis,
@@ -134,14 +142,6 @@ AxisOrder highest_order_on_axis(const std::vector<Atom>& atoms,
     return {};
   }
   return {best_n, std::move(best_image)};
-}
-
-std::vector<int> step_perm(const std::vector<int>& cur, const std::vector<int>& gen) {
-  std::vector<int> next(cur.size());
-  for (std::size_t i = 0; i < cur.size(); ++i) {
-    next[i] = gen[static_cast<std::size_t>(cur[i])];
-  }
-  return next;
 }
 
 bool orbit_spans_r3(const std::vector<Atom>& atoms, const std::vector<int>& orbit, double tol) {
@@ -584,10 +584,12 @@ void align_to_frame(Molecule& mol,
     if (secondary.norm() < 1e-8) {
       secondary = Vec3::UnitY();
     }
-  } else if (point_group == "C1" || point_group == "Ci" ||
-             (!degenerate && (point_group == "D2" || point_group == "D2h"))) {
+  } else if (point_group == "C1" || point_group == "Ci") {
     z_axis = Vec3::UnitZ();
     secondary = Vec3::UnitX();
+  } else if (!degenerate && (point_group == "D2" || point_group == "D2h")) {
+    z_axis = pick_spherical_primary(ops, Vec3::UnitZ(), Vec3::UnitX());
+    secondary = pick_secondary_in_plane(ops, z_axis, Vec3::UnitX());
   } else if (point_group == "Cs") {
     for (const Operation& op : ops) {
       if (op.kind == OperationKind::Reflection && op.axis.squaredNorm() > 1e-24) {
@@ -638,11 +640,10 @@ void align_to_frame(Molecule& mol,
             best_axis = i;
           }
         }
-        z_axis = axes[static_cast<std::size_t>(best_axis)];
-        if (primary.dot(z_axis) < 0.0) {
-          z_axis = -z_axis;
-        }
-        secondary = (best_axis == 0) ? Vec3::UnitY() : Vec3::UnitX();
+        z_axis =
+            (primary.dot(axes[static_cast<std::size_t>(best_axis)]) < 0.0) ? -primary : primary;
+        const Vec3 preferred_sec = (best_axis == 0) ? Vec3::UnitY() : Vec3::UnitX();
+        secondary = pick_secondary_in_plane(ops, z_axis, preferred_sec);
       } else {
         z_axis = (primary.dot(input_z_in_frame) < 0.0) ? -primary : primary;
         secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
@@ -932,7 +933,11 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   }
 
   const double mat_tol = detail::matrix_tol_from_angle(tol.angle);
-  detail::dedupe_operations(ops, mat_tol);
+  if (result.linear) {
+    detail::dedupe_operations(ops, mat_tol);
+  } else {
+    detail::dedupe_operations_by_action(ops, mol.atoms, mat_tol);
+  }
 
   const int max_tag_order = std::max(48, 2 * tol.max_axis_order);
   if (!result.linear) {
@@ -991,7 +996,7 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
         }
       }
       if (added) {
-        detail::dedupe_operations(ops, mat_tol);
+        detail::dedupe_operations_by_action(ops, mol.atoms, mat_tol);
         detail::close_group(
             ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order, max_tag_order);
         summary = summarize_operations(ops, tol.angle);
@@ -1014,6 +1019,34 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   int n_group = detail::parse_n(result.point_group);
   if (n_group == 0) {
     n_group = summary.highest_cn;
+  }
+
+  if (!result.linear) {
+    const bool valid_group =
+        detail::exactify_group_operations(
+            ops, result.point_group, mol.atoms, tol.primary, mat_tol) &&
+        detail::is_closed_finite_group(ops, result.point_group, n_group, mat_tol);
+    if (!valid_group) {
+      detail::extract_maximal_closed_subgroup(
+          ops, mol.atoms, tol.primary, mat_tol, tol.angle, spherical);
+      summary = summarize_operations(ops, tol.angle);
+      result.point_group = detail::classify_point_group(ops,
+                                                        result.linear,
+                                                        summary.has_inversion,
+                                                        summary.has_sigma_h,
+                                                        summary.has_sigma_v,
+                                                        summary.highest_cn,
+                                                        summary.n_perp_c2,
+                                                        summary.n_c3,
+                                                        summary.n_c4,
+                                                        summary.n_c5,
+                                                        spherical);
+      n_group = detail::parse_n(result.point_group);
+      if (n_group == 0) {
+        n_group = summary.highest_cn;
+      }
+      detail::exactify_group_operations(ops, result.point_group, mol.atoms, tol.primary, mat_tol);
+    }
   }
 
   Mat3 extra = Mat3::Identity();
