@@ -136,6 +136,10 @@ frame**. Fragmentation indices are 0-based.
 
 ### Continuous symmetry measure
 
+See the [Continuous Symmetry Measures guide](../csm.md) for mathematical
+conventions, coordination-polyhedron shape analysis, and tuning
+`n_orientations` / `exact_bucket_limit`.
+
 ```python
 --8<-- "tests/test_python_types.py:csm"
 ```

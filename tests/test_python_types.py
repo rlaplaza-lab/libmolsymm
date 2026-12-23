@@ -208,15 +208,24 @@ def test_select_subgroup() -> None:
 def test_csm_types() -> None:
     numbers, positions = _water()
     # --8<-- [start:csm]
-    res = molsymm.csm(numbers, positions, "C2v")
-    value: float = res.value
-    nearest = res.positions
+    # Full-molecule CSM against candidate groups (standard unweighted S(G) in [0, 100]):
+    res_c2v = molsymm.csm(numbers, positions, "C2v")
+    res_lin = molsymm.csm(numbers, positions, "Dinfh")
+    value: float = res_c2v.value
+    nearest = res_lin.positions  # nearest exact Dinfh geometry in the input frame
+
+    # Coordination-polyhedron shape analysis (use identical Z for purely geometric CSM):
+    tet = np.array([[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]], dtype=np.float64)
+    s_td = molsymm.csm([1, 1, 1, 1], tet, "Td", n_orientations=64).value  # 0.0
+    s_d4h = molsymm.csm([1, 1, 1, 1], tet, "D4h", n_orientations=64).value  # 100/3 ≈ 33.33
     # --8<-- [end:csm]
-    assert res.point_group == "C2v"
+    assert res_c2v.point_group == "C2v"
     assert isinstance(value, float) and value < 1e-8
-    assert isinstance(res.rmsd, float) and res.rmsd < 1e-8
+    assert isinstance(res_c2v.rmsd, float) and res_c2v.rmsd < 1e-8
+    assert res_lin.value > 1.0
+    assert s_td < 1e-8 and abs(s_d4h - 100.0 / 3.0) < 1e-4
     _assert_f64(nearest, (3, 3))
-    _assert_f64(res.orientation, (3, 3))
+    _assert_f64(res_c2v.orientation, (3, 3))
 
 
 if __name__ == "__main__":

@@ -7,8 +7,10 @@ finite-difference displacements.
 C++20 core with C, Python, and Fortran bindings.
 
 API reference: [Python](api/python.md), [C++](api/cpp.md), [C](api/c.md),
-[Fortran](api/fortran.md). Quickstarts live in the
-[README](https://github.com/rlaplaza-lab/libmolsymm#readme).
+[Fortran](api/fortran.md). See the
+[Continuous Symmetry Measures guide](csm.md) for evaluating `S(G)` properly
+(conventions, coordination polyhedra, and solver options). Quickstarts live in
+the [README](https://github.com/rlaplaza-lab/libmolsymm#readme).
 
 ## Install
 

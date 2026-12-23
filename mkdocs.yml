@@ -25,6 +25,7 @@ theme:
 
 nav:
   - Home: index.md
+  - Continuous Symmetry Measures: csm.md
   - API:
       - Python: api/python.md
       - C++: api/cpp.md
