@@ -74,6 +74,29 @@ void verify_csm_projection(const molsymm::Molecule& mol,
              std::to_string(expect_val));
   expect(std::abs(res.rmsd - std::sqrt(sse / wsum)) < 1e-10, "csm rmsd match for " + pg);
 
+  // Verify returned operations form a closed group and fix the projected positions exactly.
+  if (!res.operations.empty()) {
+    const std::size_t h = res.operations.size();
+    double worst_closure = 0.0;
+    for (std::size_t i = 0; i < h; ++i) {
+      for (std::size_t j = 0; j < h; ++j) {
+        const molsymm::Mat3 prod = res.operations[i].matrix * res.operations[j].matrix;
+        double best = 1e18;
+        for (std::size_t k = 0; k < h; ++k) {
+          best = std::min(best, (prod - res.operations[k].matrix).norm());
+        }
+        worst_closure = std::max(worst_closure, best);
+      }
+      for (std::size_t a = 0; a < n; ++a) {
+        const int dst = res.operations[i].image[a];
+        const molsymm::Vec3 lhs = res.operations[i].matrix * (res.positions[a] - res.center);
+        const molsymm::Vec3 rhs = res.positions[static_cast<std::size_t>(dst)] - res.center;
+        expect((lhs - rhs).norm() < 1e-9, "csm operation fixes projected positions for " + pg);
+      }
+    }
+    expect(worst_closure < 1e-11, "csm operations closed for " + pg);
+  }
+
   // If projected positions are distinct, re-analyzing must yield pg or a supergroup.
   if (pg != "Kh" && !mass_weighted) {
     bool distinct = true;
@@ -100,12 +123,15 @@ void verify_csm_projection(const molsymm::Molecule& mol,
 }
 
 void test_exact_zero_all_families() {
-  // Exact zero across every finite point-group family via Wyckoff assembly.
+  // Exact zero across every finite point-group family via Wyckoff assembly, tested after
+  // arbitrary 3D rotation, translation, and atom permutation.
   const std::vector<std::string> groups{
-      "C1",  "Cs",  "Ci", "C2", "C3", "C4",  "C5",  "C2v", "C3v", "C4v",
-      "C2h", "C3h", "D2", "D3", "D4", "D2h", "D3h", "D4h", "D6h", "D2d",
-      "D3d", "S4",  "S6", "T",  "Td", "Th",  "O",   "Oh",  "I",   "Ih",
+      "C1",  "Cs", "Ci", "C2", "C3",  "C4",  "C5",  "C2v", "C3v", "C4v", "C2h",
+      "C3h", "D2", "D3", "D4", "D2h", "D3h", "D4h", "D6h", "D2d", "D3d", "D4d",
+      "S4",  "S6", "T",  "Td", "Th",  "O",   "Oh",  "I",   "Ih",
   };
+  std::mt19937 rng(4242); // NOLINT(cert-msc32-c,cert-msc51-cpp) — reproducible test
+  std::normal_distribution<double> gdist(0.0, 1.0);
   const molsymm::Vec3 seed(0.73, 0.41, 0.59);
   for (const std::string& pg : groups) {
     const auto sites = molsymm::wyckoff_positions(pg);
@@ -146,9 +172,27 @@ void test_exact_zero_all_families() {
                                     {chosen->label, chosen->label});
       mol = built2.original;
     }
-    const auto res = molsymm::csm(mol, pg);
-    expect(res.value < 1e-8, "exact zero CSM for " + pg + " got " + std::to_string(res.value));
-    verify_csm_projection(mol, pg, res);
+    // Apply an arbitrary proper rotation, translation, and atom-order shuffle.
+    molsymm::Vec3 axis(gdist(rng), gdist(rng), gdist(rng));
+    if (axis.norm() < 1e-6) {
+      axis = molsymm::Vec3::UnitZ();
+    }
+    const molsymm::Mat3 R =
+        Eigen::AngleAxisd(std::abs(gdist(rng)) + 0.3, axis.normalized()).toRotationMatrix();
+    const molsymm::Vec3 shift(gdist(rng), gdist(rng), gdist(rng));
+    std::vector<int> perm(static_cast<std::size_t>(mol.size()));
+    std::iota(perm.begin(), perm.end(), 0);
+    std::shuffle(perm.begin(), perm.end(), rng);
+    molsymm::Molecule rotated;
+    for (int idx : perm) {
+      molsymm::Atom a = mol.atoms[static_cast<std::size_t>(idx)];
+      a.position = R * a.position + shift;
+      rotated.atoms.push_back(a);
+    }
+    const auto res = molsymm::csm(rotated, pg);
+    expect(res.value < 1e-8,
+           "exact zero rotated CSM for " + pg + " got " + std::to_string(res.value));
+    verify_csm_projection(rotated, pg, res);
   }
 
   // Infinite groups: Cinfv, Dinfh, Kh.
@@ -191,6 +235,19 @@ void test_analytical_and_invariance() {
   expect(std::abs(oct_d3h.value - 100.0 / 6.0) < 1e-4,
          "octahedron S(D3h) == 100/6, got " + std::to_string(oct_d3h.value));
   verify_csm_projection(oct, "D3h", oct_d3h);
+
+  // Additional exact analytical benchmarks: tet -> Ci (100/3), tet -> Dinfh (200/3),
+  // square -> Dinfh/Cinfv (50), equilateral triangle -> Dinfh/Cinfv (50).
+  const molsymm::Molecule tri(
+      std::vector<int>{1, 1, 1},
+      std::vector<double>{
+          1.0, 0.0, 0.0, -0.5, std::sqrt(3.0) / 2.0, 0.0, -0.5, -std::sqrt(3.0) / 2.0, 0.0});
+  expect(std::abs(molsymm::csm(tet, "Ci").value - 100.0 / 3.0) < 1e-4, "tet S(Ci) == 100/3");
+  expect(std::abs(molsymm::csm(tet, "Dinfh").value - 200.0 / 3.0) < 1e-4, "tet S(Dinfh) == 200/3");
+  expect(std::abs(molsymm::csm(sq, "Dinfh").value - 50.0) < 1e-4, "square S(Dinfh) == 50");
+  expect(std::abs(molsymm::csm(sq, "Cinfv").value - 50.0) < 1e-4, "square S(Cinfv) == 50");
+  expect(std::abs(molsymm::csm(tri, "Dinfh").value - 50.0) < 1e-4, "triangle S(Dinfh) == 50");
+  expect(std::abs(molsymm::csm(tri, "Cinfv").value - 50.0) < 1e-4, "triangle S(Cinfv) == 50");
 
   // Distorted SF6: subgroup monotonicity + rotation/translation/permutation invariance.
   molsymm::Molecule dist_sf6 = sf6();
@@ -299,6 +356,83 @@ void test_analytical_and_invariance() {
   const auto w_uw = molsymm::csm(w, "C2v");
   verify_csm_projection(w, "C2v", w_mw, true);
   expect(std::abs(w_mw.value - w_uw.value) > 1e-4, "mass_weighted differs from unweighted on H2O");
+
+  // Isotope separation: HDO has S(C2v) = 0 unweighted, but S(C2v) > 1 when mass_weighted.
+  molsymm::Molecule hdo = water();
+  hdo.resolve_masses();
+  hdo.atoms[2].mass = 2.014101778;
+  expect(molsymm::csm(hdo, "C2v").value < 1e-10, "HDO unweighted C2v CSM == 0");
+  expect(molsymm::csm(hdo, "C2v", mw_opts).value > 1.0, "HDO mass_weighted C2v CSM > 1");
+
+  // Exact scale invariance across 4 orders of magnitude + idempotency + rotation invariance on
+  // distorted axial/polyhedral spherical-top geometries (S4, C3h, D4, D4d, Oh).
+  {
+    std::mt19937 rng_s(909); // NOLINT(cert-msc32-c,cert-msc51-cpp) — reproducible test
+    std::normal_distribution<double> nd_s(0.0, 0.08);
+    const molsymm::Mat3 R_test =
+        Eigen::AngleAxisd(1.37, molsymm::Vec3(0.4, -1.1, 0.7).normalized()).toRotationMatrix();
+    for (const char* pg_cstr : {"S4", "C3h", "D4", "D4d", "Oh"}) {
+      const std::string pg(pg_cstr);
+      const auto sites = molsymm::wyckoff_positions(pg);
+      const molsymm::WyckoffSite* chosen = nullptr;
+      for (const auto& s : sites) {
+        if (s.multiplicity >= 4 && s.multiplicity <= 24 && s.degrees_of_freedom > 0) {
+          chosen = &s;
+          if (s.degrees_of_freedom == 3) {
+            break;
+          }
+        }
+      }
+      expect(chosen != nullptr, pg + " scale/rot test site");
+      if (chosen == nullptr) {
+        continue;
+      }
+      molsymm::Vec3 p = chosen->projector * molsymm::Vec3(0.73, 0.41, 0.59);
+      p = 1.5 * p.normalized();
+      molsymm::Molecule m = molsymm::assemble_from_au(pg, {6}, {p}, {chosen->label}).original;
+      for (auto& a : m.atoms) {
+        a.position += molsymm::Vec3(nd_s(rng_s), nd_s(rng_s), nd_s(rng_s));
+      }
+      const auto r1 = molsymm::csm(m, pg);
+      verify_csm_projection(m, pg, r1);
+      // Projection idempotency.
+      molsymm::Molecule proj = m;
+      for (std::size_t i = 0; i < proj.atoms.size(); ++i) {
+        proj.atoms[i].position = r1.positions[i];
+      }
+      expect(molsymm::csm(proj, pg).value < 1e-8, pg + " projection idempotent");
+      // Scale invariance (0.01x and 100x).
+      for (double sc : {0.01, 100.0}) {
+        molsymm::Molecule ms = m;
+        for (auto& a : ms.atoms) {
+          a.position *= sc;
+        }
+        const auto rs = molsymm::csm(ms, pg);
+        expect(std::abs(rs.value - r1.value) < 1e-10, pg + " exact scale invariance value");
+        expect(std::abs(rs.rmsd - sc * r1.rmsd) < 1e-10 * sc, pg + " exact scale invariance rmsd");
+      }
+      // Rotation + translation invariance.
+      molsymm::Molecule mr = m;
+      for (auto& a : mr.atoms) {
+        a.position = R_test * a.position + molsymm::Vec3(2.1, -3.4, 1.7);
+      }
+      const auto rr = molsymm::csm(mr, pg);
+      expect(std::abs(rr.value - r1.value) < 1e-4, pg + " rotation invariance on distorted top");
+    }
+  }
+
+  // Consistency between csm and analyze/symmetrize: optimal CSM RMSD <= symmetrize RMSD.
+  {
+    molsymm::Molecule noisy_w = water();
+    noisy_w.atoms[1].position += molsymm::Vec3(0.002, -0.001, 0.0015);
+    molsymm::Tolerances loose;
+    loose.primary = 1e-2;
+    auto a = molsymm::analyze(noisy_w, loose);
+    expect(a.point_group == "C2v", "noisy water detected as C2v");
+    const double sym_rmsd = a.symmetrize();
+    const auto c = molsymm::csm(noisy_w, "C2v");
+    expect(c.rmsd <= sym_rmsd + 1e-10, "csm rmsd <= symmetrize rmsd for noisy C2v water");
+  }
 }
 
 void test_large_bucket_and_errors() {

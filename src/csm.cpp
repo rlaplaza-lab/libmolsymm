@@ -387,7 +387,9 @@ struct SiteCosets {
 struct CsmGroupData {
   std::string name;
   int order = 1;
+  int principal_n = 1;
   bool is_axial_2dof = false;
+  bool is_axial_3dof = false;
   std::vector<Operation> ops; // ops[0] is Identity
   std::vector<int> mul;       // [a * order + b]
   std::vector<int> inv;       // [a]
@@ -481,9 +483,13 @@ CsmGroupData build_group_data(const std::string& name) {
     gen_count = close_gens(g.generators, generated);
   }
 
-  g.is_axial_2dof = !name.empty() && ((name[0] == 'C' && name != "C1" && name != "Cs" &&
-                                       name != "Ci" && name.back() != 'v' && name.back() != 'h') ||
-                                      name[0] == 'S');
+  g.principal_n = std::max(1, detail::parse_n(name));
+  g.is_axial_2dof =
+      !name.empty() &&
+      ((name[0] == 'C' && name != "C1" && name != "Cs" && name != "Ci" && name.back() != 'v') ||
+       name[0] == 'S');
+  g.is_axial_3dof = !name.empty() && !g.is_axial_2dof &&
+                    ((name[0] == 'C' && name.back() == 'v') || name[0] == 'D');
 
   const std::vector<WyckoffSite> wsites = wyckoff_positions(name);
   g.sites.reserve(wsites.size());
@@ -1181,14 +1187,13 @@ void optimize_orientation_so3(const CsmGroupData& G,
     }
     H = 0.5 * (H + H.transpose());
 
+    const Mat3 base_neg_H = -H;
+    Eigen::SelfAdjointEigenSolver<Mat3> es(base_neg_H);
+    const double shift = std::max(0.0, -es.eigenvalues()(0));
+
     bool accepted = false;
-    for (int tries = 0; tries < 10; ++tries) {
-      Mat3 neg_H = -H + lambda * Mat3::Identity();
-      Eigen::SelfAdjointEigenSolver<Mat3> es(neg_H);
-      const double min_ev = es.eigenvalues()(0);
-      if (min_ev <= 1e-10) {
-        neg_H += (1e-6 - min_ev) * Mat3::Identity();
-      }
+    for (int tries = 0; tries < 14; ++tries) {
+      const Mat3 neg_H = base_neg_H + (shift + lambda) * Mat3::Identity();
       Vec3 step = neg_H.ldlt().solve(grad);
       const double sn = step.norm();
       if (sn > 0.5) {
@@ -1205,7 +1210,7 @@ void optimize_orientation_so3(const CsmGroupData& G,
         accepted = true;
         break;
       }
-      lambda = std::min(lambda * 5.0, 1e6);
+      lambda = std::min(lambda * 5.0, 1e8);
     }
     if (!accepted) {
       break;
@@ -1539,10 +1544,27 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
     return finalize_result(pg, center, Mat3::Identity(), pos, weights, q0, pos, std::move(ops));
   }
 
+  // Normalize working coordinates to unit RMS radius so all tolerances and damping are
+  // strictly scale-invariant; rescale projected coordinates back to input units at the end.
+  const double rms_scale = std::sqrt(q0 / total_w);
+  const double inv_scale = 1.0 / rms_scale;
+  std::vector<Vec3> norm_pos(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    norm_pos[i] = inv_scale * pos[i];
+  }
+  const double norm_q0 = total_w;
+  auto unscale = [&](CsmResult res) {
+    for (std::size_t i = 0; i < n; ++i) {
+      res.positions[i] = center + rms_scale * (res.positions[i] - center);
+    }
+    res.rmsd *= rms_scale;
+    return res;
+  };
+
   if (pg == "Cinfv") {
     Mat3 S = Mat3::Zero();
     for (std::size_t i = 0; i < n; ++i) {
-      S.noalias() += weights[i] * pos[i] * pos[i].transpose();
+      S.noalias() += weights[i] * norm_pos[i] * norm_pos[i].transpose();
     }
     Eigen::SelfAdjointEigenSolver<Mat3> es(S);
     const Vec3 u = es.eigenvectors().col(2).normalized();
@@ -1555,11 +1577,13 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
   }
 
   if (pg == "Dinfh") {
-    return solve_dinfh(center, pos, weights, buckets, q0, options.n_orientations);
+    return unscale(
+        solve_dinfh(center, norm_pos, weights, buckets, norm_q0, options.n_orientations));
   }
 
   if (pg == "Ci" || pg == "Cs" || pg == "C2") {
-    return solve_order2(pg, center, pos, weights, buckets, q0, options.n_orientations);
+    return unscale(
+        solve_order2(pg, center, norm_pos, weights, buckets, norm_q0, options.n_orientations));
   }
 
   // General finite point group solver: Cn (n>=3), Sn (n>=4), Cnv, Cnh, Dn, Dnh, Dnd,
@@ -1568,7 +1592,7 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
 
   // Build candidate orientation seeds Q (Cotton -> centered input).
   std::vector<Mat3> seeds;
-  const std::vector<Mat3> inertia = inertia_frames(pos, weights);
+  const std::vector<Mat3> inertia = inertia_frames(norm_pos, weights);
   if (G.is_axial_2dof) {
     for (int k = 0; k < 3; ++k) {
       const Vec3 ax = inertia[0].col(k);
@@ -1580,33 +1604,44 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
     }
   } else {
     seeds = inertia;
-    const int grid_n =
-        std::min(options.n_orientations * std::min(static_cast<int>(G.proper_ops.size()), 4), 384);
-    const std::vector<Mat3> grid = super_fibonacci_so3(std::max(grid_n, options.n_orientations));
-    std::vector<Mat3> unique_grid;
-    unique_grid.reserve(static_cast<std::size_t>(options.n_orientations));
-    for (const Mat3& Q : grid) {
-      bool dup = false;
-      for (const Mat3& ex : unique_grid) {
-        const Mat3 rel = ex.transpose() * Q;
-        for (const Mat3& Rp : G.proper_ops) {
-          if ((rel * Rp).trace() > 2.96) {
-            dup = true;
-            break;
+    if (G.is_axial_3dof) {
+      // Degenerate equatorial inertia axes have arbitrary azimuth around the principal Cn axis:
+      // sweep azimuth over one fundamental period [0, 2*pi/n) around every principal axis.
+      const int n_az = 8;
+      const double period = 2.0 * detail::kPi / static_cast<double>(std::max(G.principal_n, 2));
+      const bool polar_z = (G.name[0] == 'C'); // Cnv distinguishes +z and -z
+      for (int k = 0; k < 3; ++k) {
+        for (int sgn : {1, -1}) {
+          if (!polar_z && sgn < 0) {
+            continue;
           }
-        }
-        if (dup) {
-          break;
-        }
-      }
-      if (!dup) {
-        unique_grid.push_back(Q);
-        if (static_cast<int>(unique_grid.size()) >= options.n_orientations) {
-          break;
+          const Vec3 z_ax = static_cast<double>(sgn) * inertia[0].col(k);
+          const Mat3 base_Q = detail::basis_from_z_and_secondary(z_ax, Vec3::UnitX()).transpose();
+          for (int a = 0; a < n_az; ++a) {
+            const double ang = period * static_cast<double>(a) / static_cast<double>(n_az);
+            seeds.emplace_back(base_Q * detail::rotation_matrix(Vec3::UnitZ(), ang));
+          }
         }
       }
     }
-    seeds.insert(seeds.end(), unique_grid.begin(), unique_grid.end());
+    // Sample SO(3)/G^+ uniformly by filtering a dense Super-Fibonacci grid over all of SO(3)
+    // to the Voronoi fundamental domain { Q : tr(Q) >= tr(Q * R_p) for all R_p in G^+ }.
+    const int n_proper = std::max(1, static_cast<int>(G.proper_ops.size()));
+    const int grid_n = std::min(options.n_orientations * n_proper, 2400);
+    const std::vector<Mat3> grid = super_fibonacci_so3(std::max(grid_n, options.n_orientations));
+    for (const Mat3& Q : grid) {
+      const double tr_q = Q.trace();
+      bool in_domain = true;
+      for (const Mat3& Rp : G.proper_ops) {
+        if ((Q * Rp).trace() > tr_q + 1e-12) {
+          in_domain = false;
+          break;
+        }
+      }
+      if (in_domain) {
+        seeds.push_back(Q);
+      }
+    }
   }
 
   // Stage 1: fast screen all seeds (without expensive B&B).
@@ -1619,7 +1654,7 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
   scored.reserve(seeds.size());
   for (const Mat3& Q0 : seeds) {
     auto [perms, sse] = solve_homomorphism(
-        G, pos, weights, buckets, Q0, options.exact_bucket_limit, /*allow_exact=*/false);
+        G, norm_pos, weights, buckets, Q0, options.exact_bucket_limit, /*allow_exact=*/false);
     scored.push_back({sse, Q0, std::move(perms)});
   }
   std::sort(scored.begin(), scored.end(), [](const ScoredSeed& a, const ScoredSeed& b) {
@@ -1637,19 +1672,19 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
     std::vector<int> perms = scored[si].perms;
     double cur_sse = scored[si].sse;
     for (int iter = 0; iter < 12; ++iter) {
-      optimize_orientation_so3(G, pos, weights, perms, Q);
+      optimize_orientation_so3(G, norm_pos, weights, perms, Q);
       auto [new_perms, new_sse] = solve_homomorphism(
-          G, pos, weights, buckets, Q, options.exact_bucket_limit, /*allow_exact=*/true);
+          G, norm_pos, weights, buckets, Q, options.exact_bucket_limit, /*allow_exact=*/true);
       const bool same = (new_perms == perms);
       if (new_sse < cur_sse - 1e-12 || iter == 0) {
         perms = std::move(new_perms);
         cur_sse = new_sse;
       } else {
-        optimize_orientation_so3(G, pos, weights, perms, Q);
+        optimize_orientation_so3(G, norm_pos, weights, perms, Q);
         break;
       }
       if (same) {
-        optimize_orientation_so3(G, pos, weights, perms, Q);
+        optimize_orientation_so3(G, norm_pos, weights, perms, Q);
         break;
       }
     }
@@ -1657,7 +1692,7 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
     const Mat3 Qt = Q.transpose();
     std::vector<Vec3> q_all(n);
     for (std::size_t i = 0; i < n; ++i) {
-      q_all[i] = Qt * pos[i];
+      q_all[i] = Qt * norm_pos[i];
     }
     const double inv_h = 1.0 / static_cast<double>(G.order);
     double final_sse = 0.0;
@@ -1674,7 +1709,7 @@ CsmResult csm(const Molecule& molecule, std::string_view point_group, const CsmO
       best_sse = final_sse;
       best_Q = Q;
       best_perms = std::move(perms);
-      if (best_sse < 1e-14 * q0) {
+      if (best_sse < 1e-14 * norm_q0) {
         break;
       }
     }
