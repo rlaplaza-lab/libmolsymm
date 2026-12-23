@@ -20,8 +20,8 @@ on failure. Type `ms_zatom` mirrors the C Z-matrix row.
 | `ms_symmetrize(handle, xyz_out, rmsd, status)` | Symmetrize |
 | `ms_symmetrize_data(..., status [, forces, forces_out, hessian, hessian_out, primary])` | One-shot |
 | `ms_unique_displacements` / `ms_n_displacements` / `ms_displacement_geometry` / `ms_hessian_from_gradients` / `ms_release_displacements` | Displacements |
-| `ms_fragmentation` / `ms_n_representatives` / `ms_representative_atom` / `ms_n_copies` / `ms_copy_atoms` / `ms_fragment_mask` / `ms_reconstruct` / `ms_release_fragmentation` | Fragmentation |
-| `ms_subgroup_assembly` / `ms_assembly_n_pieces` / `ms_assembly_piece_atoms` / `ms_assemble` / `ms_release_assembly` | Assembly |
+| `ms_fragmentation` / `ms_n_representatives` / `ms_representative_atom` / `ms_n_copies` / `ms_copy_n_atoms` / `ms_copy_atoms` / `ms_fragment_mask` / `ms_reconstruct` / `ms_release_fragmentation` | Fragmentation |
+| `ms_subgroup_assembly` / `ms_assembly_n_pieces` / `ms_assembly_piece_n_atoms` / `ms_assembly_piece_atoms` / `ms_assemble` / `ms_release_assembly` | Assembly |
 | `ms_wyckoff_positions` / `ms_wyckoff_n_sites` / `ms_wyckoff_site_label` / multiplicity / dof / `ms_release_wyckoff_table` | Special positions |
 | `ms_wyckoff_plans_nsites` / `ms_wyckoff_n_plans` / orbit label accessors / `ms_release_wyckoff_plans` | Orbit plans (`n_sites`) |
 | `ms_assemble_from_au(pg, z, au_xyz, labels, handle, status)` | Group + AU → analysis |
