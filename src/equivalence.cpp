@@ -26,8 +26,11 @@ bool fingerprints_match(const Fingerprint& a, const Fingerprint& b, double tol) 
   if (!specs_match(a, b, tol) || a.dists.size() != b.dists.size()) {
     return false;
   }
+  // By the triangle inequality, |d(p_i, p_j) - d(R p_i, R p_j)| <= 2 * tol
+  // when every atom matches its symmetry image within tol.
+  const double dist_tol = 2.0 * tol;
   for (std::size_t i = 0; i < a.dists.size(); ++i) {
-    if (std::abs(a.dists[i] - b.dists[i]) > tol) {
+    if (std::abs(a.dists[i] - b.dists[i]) > dist_tol) {
       return false;
     }
   }

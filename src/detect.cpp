@@ -279,18 +279,19 @@ OpSummary summarize_operations(const std::vector<Operation>& ops, double angle_t
     if (op.kind != OperationKind::ProperRotation) {
       continue;
     }
-    if (op.order > s.highest_cn) {
-      s.highest_cn = op.order;
+    const int eff_order = detail::effective_rotation_order(op);
+    if (eff_order > s.highest_cn) {
+      s.highest_cn = eff_order;
       s.primary_axis = op.axis.normalized();
     }
     if (detail::is_half_turn_rotation(op)) {
       c2.add(op.axis);
     }
-    if (op.order == 3) {
+    if (eff_order == 3) {
       c3.add(op.axis);
-    } else if (op.order == 4 && !detail::is_half_turn_rotation(op)) {
+    } else if (eff_order == 4) {
       c4.add(op.axis);
-    } else if (op.order == 5) {
+    } else if (eff_order == 5) {
       c5.add(op.axis);
     }
   }
@@ -571,25 +572,25 @@ void align_to_frame(Molecule& mol,
   Vec3 z_axis = Vec3::UnitZ();
   Vec3 secondary = Vec3::UnitX();
 
-  if (spherical) {
-    z_axis = pick_spherical_primary(ops, input_z_in_frame, preferred_x);
-    secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
-  } else if (linear || (deg_yz && !deg_xy)) {
+  const bool degenerate = spherical || deg_xy || deg_yz;
+  const bool is_cubic_or_icosa = point_group == "T" || point_group == "Td" || point_group == "Th" ||
+                                 point_group == "O" || point_group == "Oh" || point_group == "I" ||
+                                 point_group == "Ih";
+  const bool is_sn_or_d2d = point_group == "D2d" || (!point_group.empty() && point_group[0] == 'S');
+
+  if (linear) {
     z_axis = Vec3::UnitX();
     secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
     if (secondary.norm() < 1e-8) {
       secondary = Vec3::UnitY();
     }
-  } else if (deg_xy && !deg_yz) {
-    z_axis = Vec3::UnitZ();
-    secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
-  } else if (point_group == "D2" || point_group == "D2h" || point_group == "C1" ||
-             point_group == "Ci") {
+  } else if (point_group == "C1" || point_group == "Ci" ||
+             (!degenerate && (point_group == "D2" || point_group == "D2h"))) {
     z_axis = Vec3::UnitZ();
     secondary = Vec3::UnitX();
   } else if (point_group == "Cs") {
     for (const Operation& op : ops) {
-      if (op.kind == OperationKind::Reflection) {
+      if (op.kind == OperationKind::Reflection && op.axis.squaredNorm() > 1e-24) {
         z_axis = op.axis.normalized();
         if (z_axis.dot(input_z_in_frame) < 0.0) {
           z_axis = -z_axis;
@@ -598,31 +599,54 @@ void align_to_frame(Molecule& mol,
       }
     }
     secondary = preferred_x;
+  } else if (is_cubic_or_icosa || point_group == "D2" || point_group == "D2h") {
+    z_axis = pick_spherical_primary(ops, input_z_in_frame, preferred_x);
+    secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
+  } else if (is_sn_or_d2d) {
+    int best_s = 0;
+    Vec3 primary = Vec3::UnitZ();
+    for (const Operation& op : ops) {
+      if (op.kind == OperationKind::ImproperRotation && op.axis.squaredNorm() > 1e-24 &&
+          op.order > best_s) {
+        best_s = op.order;
+        primary = op.axis.normalized();
+      }
+    }
+    z_axis = (primary.dot(input_z_in_frame) < 0.0) ? -primary : primary;
+    secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
   } else {
     int best_n = 1;
     Vec3 primary = Vec3::UnitZ();
     for (const Operation& op : ops) {
-      if (op.kind == OperationKind::ProperRotation && op.order > best_n) {
-        best_n = op.order;
-        primary = op.axis.normalized();
+      if (op.kind == OperationKind::ProperRotation && op.axis.squaredNorm() > 1e-24) {
+        const int eff_n = effective_rotation_order(op);
+        if (eff_n > best_n) {
+          best_n = eff_n;
+          primary = op.axis.normalized();
+        }
       }
     }
     if (best_n >= 2) {
-      const std::array<Vec3, 3> axes{{Vec3::UnitX(), Vec3::UnitY(), Vec3::UnitZ()}};
-      int best_axis = 0;
-      double best_abs = -1.0;
-      for (int i = 0; i < 3; ++i) {
-        const double a = std::abs(primary.dot(axes[static_cast<std::size_t>(i)]));
-        if (a > best_abs) {
-          best_abs = a;
-          best_axis = i;
+      if (!degenerate) {
+        const std::array<Vec3, 3> axes{{Vec3::UnitX(), Vec3::UnitY(), Vec3::UnitZ()}};
+        int best_axis = 0;
+        double best_abs = -1.0;
+        for (int i = 0; i < 3; ++i) {
+          const double a = std::abs(primary.dot(axes[static_cast<std::size_t>(i)]));
+          if (a > best_abs) {
+            best_abs = a;
+            best_axis = i;
+          }
         }
+        z_axis = axes[static_cast<std::size_t>(best_axis)];
+        if (primary.dot(z_axis) < 0.0) {
+          z_axis = -z_axis;
+        }
+        secondary = (best_axis == 0) ? Vec3::UnitY() : Vec3::UnitX();
+      } else {
+        z_axis = (primary.dot(input_z_in_frame) < 0.0) ? -primary : primary;
+        secondary = pick_secondary_in_plane(ops, z_axis, preferred_x);
       }
-      z_axis = axes[static_cast<std::size_t>(best_axis)];
-      if (primary.dot(z_axis) < 0.0) {
-        z_axis = -z_axis;
-      }
-      secondary = (best_axis == 0) ? Vec3::UnitY() : Vec3::UnitX();
     }
   }
 
@@ -731,26 +755,42 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
     }
   }
 
-  detail::AxisSet axis_set(tol.angle);
+  double max_radius = 0.0;
+  for (const Atom& a : mol.atoms) {
+    max_radius = std::max(max_radius, a.position.norm());
+  }
+  // Fine candidate deduplication so slightly misaligned inertia/atom vectors never shadow
+  // true rotation axes on large molecules or degenerate inertia subspaces.
+  const double cand_hi = std::max(std::min(tol.angle, 1e-3), 1e-6);
+  const double cand_angle_tol =
+      std::clamp(tol.primary / (4.0 * std::max(max_radius, 1.0)), 1e-6, cand_hi);
+
+  detail::AxisSet axis_set(cand_angle_tol);
   axis_set.add(Vec3::UnitX());
   axis_set.add(Vec3::UnitY());
   axis_set.add(Vec3::UnitZ());
 
-  constexpr std::size_t kFullPairsLimit = 120;
-  std::size_t chosen_large_eq = result.equivalence_sets.size();
-  auto chosen_large_size = static_cast<std::size_t>(-1);
+  constexpr std::size_t kFullPairsLimit = 64;
+  std::size_t chosen_spanning_eq = result.equivalence_sets.size();
+  auto chosen_spanning_size = static_cast<std::size_t>(-1);
   for (std::size_t eq_idx = 0; eq_idx < result.equivalence_sets.size(); ++eq_idx) {
     const auto& orbit = result.equivalence_sets[eq_idx].atoms;
-    if (orbit.size() > kFullPairsLimit && orbit.size() < chosen_large_size &&
+    if (orbit.size() >= 3 && orbit.size() < chosen_spanning_size &&
         orbit_spans_r3(mol.atoms, orbit, tol.primary)) {
-      chosen_large_size = orbit.size();
-      chosen_large_eq = eq_idx;
+      chosen_spanning_size = orbit.size();
+      chosen_spanning_eq = eq_idx;
     }
   }
 
   auto for_each_candidate_pair = [&](auto&& fn) {
     for (std::size_t eq_idx = 0; eq_idx < result.equivalence_sets.size(); ++eq_idx) {
       const auto& orbit = result.equivalence_sets[eq_idx].atoms;
+      if (orbit.size() < 2) {
+        continue;
+      }
+      if (chosen_spanning_eq < result.equivalence_sets.size() && eq_idx != chosen_spanning_eq) {
+        continue;
+      }
       if (orbit.size() <= kFullPairsLimit) {
         for (std::size_t i = 0; i < orbit.size(); ++i) {
           const Vec3& pi = mol.atoms[static_cast<std::size_t>(orbit[i])].position;
@@ -758,7 +798,7 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
             fn(pi, mol.atoms[static_cast<std::size_t>(orbit[j])].position);
           }
         }
-      } else if (eq_idx == chosen_large_eq || chosen_large_eq == result.equivalence_sets.size()) {
+      } else {
         const auto seeds = spanning_seed_indices(mol.atoms, orbit);
         for (std::size_t s : seeds) {
           const Vec3& pi = mol.atoms[static_cast<std::size_t>(orbit[s])].position;
@@ -773,10 +813,42 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   };
 
   for (const EquivalenceSet& eq_set : result.equivalence_sets) {
+    Vec3 centroid = Vec3::Zero();
     for (int atom_idx : eq_set.atoms) {
       const Vec3& pi = mol.atoms[static_cast<std::size_t>(atom_idx)].position;
+      centroid += pi;
       if (pi.norm() > tol.primary) {
         axis_set.add(pi);
+      }
+    }
+    if (eq_set.atoms.size() >= 2 && centroid.norm() > tol.primary) {
+      axis_set.add(centroid);
+    }
+    if (eq_set.atoms.size() >= 3) {
+      // Plane normals of triples in an orbit recover Cn / S2n axes for off-origin rings
+      // even when the molecule is an accidental spherical top.
+      const auto seeds = spanning_seed_indices(mol.atoms, eq_set.atoms);
+      const Vec3& p0 = mol.atoms[static_cast<std::size_t>(eq_set.atoms[seeds[0]])].position;
+      if (seeds.size() >= 3) {
+        const Vec3& p1 = mol.atoms[static_cast<std::size_t>(eq_set.atoms[seeds[1]])].position;
+        const Vec3& p2 = mol.atoms[static_cast<std::size_t>(eq_set.atoms[seeds[2]])].position;
+        axis_set.add((p1 - p0).cross(p2 - p0));
+      }
+      if (eq_set.atoms.size() <= 16) {
+        const std::size_t s0 = seeds[0];
+        for (std::size_t j = 0; j < eq_set.atoms.size(); ++j) {
+          if (j == s0) {
+            continue;
+          }
+          const Vec3 d1 = mol.atoms[static_cast<std::size_t>(eq_set.atoms[j])].position - p0;
+          for (std::size_t k = j + 1; k < eq_set.atoms.size(); ++k) {
+            if (k == s0) {
+              continue;
+            }
+            const Vec3 d2 = mol.atoms[static_cast<std::size_t>(eq_set.atoms[k])].position - p0;
+            axis_set.add(d1.cross(d2));
+          }
+        }
       }
     }
   }
@@ -862,8 +934,10 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
   const double mat_tol = detail::matrix_tol_from_angle(tol.angle);
   detail::dedupe_operations(ops, mat_tol);
 
+  const int max_tag_order = std::max(48, 2 * tol.max_axis_order);
   if (!result.linear) {
-    detail::close_group(ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order);
+    detail::close_group(
+        ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order, max_tag_order);
   }
 
   OpSummary summary = summarize_operations(ops, tol.angle);
@@ -918,7 +992,8 @@ Analysis analyze(const Molecule& molecule, const Tolerances& tol) {
       }
       if (added) {
         detail::dedupe_operations(ops, mat_tol);
-        detail::close_group(ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order);
+        detail::close_group(
+            ops, mol.atoms, by_z, tol.primary, mat_tol, tol.max_group_order, max_tag_order);
         summary = summarize_operations(ops, tol.angle);
       }
     }

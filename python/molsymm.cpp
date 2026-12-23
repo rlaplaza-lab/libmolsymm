@@ -554,7 +554,13 @@ NB_MODULE(molsymm, m) {
         if (nb::isinstance<nb::bool_>(composition)) {
           throw nb::type_error("composition must be an int or sequence of ints, not bool");
         }
-        if (PyIndex_Check(composition.ptr()) != 0) {
+        // NumPy arrays expose nb_index (so PyIndex_Check is true for 1-D arrays);
+        // treat only Python ints and 0-D integer scalars (e.g. np.int64) as n_sites.
+        const bool is_scalar_int =
+            nb::isinstance<nb::int_>(composition) ||
+            (PyIndex_Check(composition.ptr()) != 0 &&
+             (!nb::hasattr(composition, "ndim") || nb::cast<int>(composition.attr("ndim")) == 0));
+        if (is_scalar_int) {
           return nb::cast(molsymm::wyckoff_plans(point_group, nb::cast<int>(composition)));
         }
         return nb::cast(

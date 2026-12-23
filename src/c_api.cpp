@@ -330,16 +330,17 @@ int molsymm_symmetrize_data(const int* atomic_numbers,
     molsymm::Tolerances tol;
     tol.primary = primary_tol;
 
+    const auto n3 = static_cast<Eigen::Index>(n) * 3;
     Eigen::VectorXd forces_vec;
     const Eigen::VectorXd* forces_ptr = nullptr;
     if (forces) {
-      forces_vec = Eigen::VectorXd::Map(forces, 3 * n);
+      forces_vec = Eigen::VectorXd::Map(forces, n3);
       forces_ptr = &forces_vec;
     }
     Eigen::MatrixXd hess_mat;
     const Eigen::MatrixXd* hess_ptr = nullptr;
     if (hessian) {
-      hess_mat = ConstRowMajorMatrixMap(hessian, 3 * n, 3 * n);
+      hess_mat = ConstRowMajorMatrixMap(hessian, n3, n3);
       hess_ptr = &hess_mat;
     }
 
@@ -349,10 +350,10 @@ int molsymm_symmetrize_data(const int* atomic_numbers,
     }
     write_positions_xyz(xyz_out, out.positions);
     if (forces && forces_out) {
-      Eigen::Map<Eigen::VectorXd>(forces_out, 3 * n) = out.forces;
+      Eigen::Map<Eigen::VectorXd>(forces_out, n3) = out.forces;
     }
     if (hessian && hessian_out) {
-      RowMajorMatrixMap(hessian_out, 3 * n, 3 * n) = out.hessian;
+      RowMajorMatrixMap(hessian_out, n3, n3) = out.hessian;
     }
   });
 }
@@ -433,12 +434,13 @@ int molsymm_hessian_from_gradients(const molsymm_displacements* d,
     }
     const auto& s = require_ref(d).set;
     const int nu = static_cast<int>(s.displacements.size());
-    const int n3 = 3 * s.analysis.original.size();
+    const auto n3 = static_cast<std::ptrdiff_t>(s.analysis.original.size()) * 3;
     std::vector<Eigen::VectorXd> gp(static_cast<std::size_t>(nu));
     std::vector<Eigen::VectorXd> gm(static_cast<std::size_t>(nu));
     for (int u = 0; u < nu; ++u) {
-      gp[static_cast<std::size_t>(u)] = Eigen::VectorXd::Map(g_plus + u * n3, n3);
-      gm[static_cast<std::size_t>(u)] = Eigen::VectorXd::Map(g_minus + u * n3, n3);
+      const std::ptrdiff_t off = static_cast<std::ptrdiff_t>(u) * n3;
+      gp[static_cast<std::size_t>(u)] = Eigen::VectorXd::Map(g_plus + off, n3);
+      gm[static_cast<std::size_t>(u)] = Eigen::VectorXd::Map(g_minus + off, n3);
     }
     RowMajorMatrixMap(hess_out, n3, n3) = s.hessian_from_gradients(gp, gm);
   });

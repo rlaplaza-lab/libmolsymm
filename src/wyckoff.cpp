@@ -24,7 +24,7 @@ Operation from_matrix(const Mat3& M) {
 
 void retag_operations(std::vector<Operation>& ops) {
   for (Operation& op : ops) {
-    if (!tag_operation_from_matrix(op, kMatTol)) {
+    if (!tag_operation_from_matrix(op, kMatTol, kMaxOrder)) {
       throw Error("unrecognized symmetry operation matrix");
     }
   }
@@ -465,18 +465,14 @@ std::vector<WyckoffSite> wyckoff_positions_from_ops(const std::vector<Operation>
     const Vec3 v = n.cross(u).normalized();
     Vec3 p = u + 0.37 * v;
     p -= p.dot(n) * n;
-    for (int attempt = 0; attempt < 8; ++attempt) {
-      bool on_axis = false;
-      for (const Vec3& a : axis_dirs) {
-        if (a.cross(p).norm() < 1e-3 * p.norm()) {
-          on_axis = true;
-          break;
-        }
-      }
-      if (!on_axis && p.norm() > kPosTol) {
+    // Check stabilizer size directly against all ops so p does not fall on any
+    // rotation axis or secondary mirror plane (not just orbit representatives).
+    for (int attempt = 0; attempt < 32; ++attempt) {
+      if (p.norm() > kPosTol && stabilizer(ops, p.normalized(), kPosTol).size() == 2) {
         break;
       }
-      p = u + (0.37 + 0.11 * attempt) * v + 0.05 * attempt * u;
+      const double phi = 0.37 + 0.61803398875 * static_cast<double>(attempt + 1);
+      p = std::cos(phi) * u + std::sin(phi) * v;
       p -= p.dot(n) * n;
     }
     add_seed(p.normalized(), true);
@@ -484,22 +480,17 @@ std::vector<WyckoffSite> wyckoff_positions_from_ops(const std::vector<Operation>
 
   {
     Vec3 g(0.91, 0.37, 0.53);
-    for (int attempt = 0; attempt < 16; ++attempt) {
-      bool bad = false;
-      for (const Vec3& a : axis_dirs) {
-        if (a.cross(g).norm() < 0.05 * g.norm()) {
-          bad = true;
-        }
-      }
-      for (const Vec3& n : plane_normals) {
-        if (std::abs(n.dot(g.normalized())) < 0.05) {
-          bad = true;
-        }
-      }
-      if (!bad) {
+    for (int attempt = 0; attempt < 64; ++attempt) {
+      if (stabilizer(ops, g, kPosTol).size() == 1) {
         break;
       }
-      g = Vec3(0.91 + 0.07 * attempt, 0.37 - 0.05 * attempt, 0.53 + 0.03 * attempt);
+      const double t = static_cast<double>(attempt + 1);
+      g = Vec3(0.91 + 0.61803398875 * std::sin(1.7 * t),
+               0.37 + 0.75487766625 * std::cos(2.3 * t),
+               0.53 + 0.56984029099 * std::sin(3.1 * t));
+      if (g.norm() < 0.5) {
+        g = Vec3(1.1, 0.43, 0.67) + 0.1 * t * Vec3(0.3, -0.7, 0.5);
+      }
     }
     add_seed(g, true);
   }

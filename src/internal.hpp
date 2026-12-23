@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <numeric>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -202,6 +203,10 @@ inline bool axis_parallel_to_c4(const Vec3& axis, const std::vector<Operation>& 
   });
 }
 
+inline int effective_rotation_order(const Operation& op) {
+  return (op.order > 1 && op.power > 0) ? (op.order / std::gcd(op.order, op.power)) : op.order;
+}
+
 inline bool is_half_turn_rotation(const Operation& op) {
   if (op.kind != OperationKind::ProperRotation || op.order < 2) {
     return false;
@@ -245,8 +250,62 @@ inline void transform_frame(Molecule& mol, std::vector<Operation>& ops, const Ma
   }
 }
 
+inline void dominant_positive(Vec3& u) {
+  int imax = 0;
+  for (int i = 1; i < 3; ++i) {
+    if (std::abs(u[i]) > std::abs(u[imax])) {
+      imax = i;
+    }
+  }
+  if (u[imax] < 0.0) {
+    u = -u;
+  }
+}
+
+/// C2'/σv vs C2''/σd for even-n axial groups by azimuth of the axis/normal.
+inline bool is_prime_in_plane(const Vec3& axis, int n) {
+  if (axis.norm() < 1e-12 || n < 2) {
+    return true;
+  }
+  Vec3 u = axis.normalized();
+  // Mulliken C2v (molecule in yz): σ(xz) with normal ‖ y is the prime vertical plane,
+  // so out-of-plane x transforms as B1.
+  if (n == 2) {
+    dominant_positive(u);
+    const double ax = std::abs(u.x());
+    const double ay = std::abs(u.y());
+    if (std::abs(ay - ax) > 1e-4) {
+      return ay > ax;
+    }
+    // Oh face-diagonal normals sit at 45°; split by quadrant.
+    return u.x() * u.y() >= 0.0;
+  }
+  const double phi = std::atan2(u.y(), u.x());
+  const double period = kPi / static_cast<double>(n);
+  const double two_period = 2.0 * period;
+  const double half = 0.5 * period;
+  // Fold into [0, period]; interior angles decide prime vs not.
+  double t = std::fmod(std::abs(phi), two_period);
+  if (t > period) {
+    t = two_period - t;
+  }
+  // Abs-fold maps both σv and σd onto the half-period ray (e.g. 22.5° for
+  // n=4 from Dnd→Cnv). Split that tie with the directed sector, as for n=2.
+  if (std::abs(t - half) <= 1e-8) {
+    double td = std::fmod(phi, two_period);
+    if (td < 0.0) {
+      td += two_period;
+    }
+    return td < period;
+  }
+  return t < half;
+}
+
 inline void
 tag_reflection_planes(std::vector<Operation>& ops, const std::string& point_group, int n) {
+  const bool is_oh = point_group == "Oh";
+  const bool is_th = point_group == "Th";
+  const bool is_ih = point_group == "Ih";
   const bool is_dnd_or_td = point_group == "Td" || (!point_group.empty() && point_group[0] == 'D' &&
                                                     point_group.back() == 'd');
   const bool split_even_axial = n >= 2 && (n % 2 == 0) && !point_group.empty() &&
@@ -257,14 +316,24 @@ tag_reflection_planes(std::vector<Operation>& ops, const std::string& point_grou
       continue;
     }
     const Vec3 nrm = op.axis.normalized();
+    if (is_oh) {
+      op.plane = axis_parallel_to_c4(nrm, ops) ? PlaneKind::Horizontal : PlaneKind::Dihedral;
+      continue;
+    }
+    if (is_th) {
+      op.plane = PlaneKind::Horizontal;
+      continue;
+    }
+    if (is_ih) {
+      op.plane = PlaneKind::Dihedral;
+      continue;
+    }
     const double dz = std::abs(nrm.dot(Vec3::UnitZ()));
     if (dz > 0.9) {
       op.plane = PlaneKind::Horizontal;
     } else if (!is_dnd_or_td && dz < 0.2) {
-      op.plane = (!split_even_axial ||
-                  std::abs(nrm.dot(Vec3::UnitX())) >= std::abs(nrm.dot(Vec3::UnitY())))
-                     ? PlaneKind::Vertical
-                     : PlaneKind::Dihedral;
+      op.plane = (!split_even_axial || is_prime_in_plane(nrm, n)) ? PlaneKind::Vertical
+                                                                  : PlaneKind::Dihedral;
     } else {
       op.plane = PlaneKind::Dihedral;
     }
@@ -309,6 +378,7 @@ struct ElementIndex {
   std::vector<int> bucket_axis;
   std::vector<int> members;
   std::vector<double> sorted_coord;
+  std::vector<int> probe_atoms; // up to 4 farthest-from-origin atoms for fast rejection
   int max_bucket_size = 0;
 };
 
@@ -384,6 +454,31 @@ inline ElementIndex build_element_index(const std::vector<Atom>& atoms) {
       idx.sorted_coord[k] = atoms[static_cast<std::size_t>(idx.members[k])].position[best_ax];
     }
   }
+  const int n_atoms = static_cast<int>(atoms.size());
+  if (n_atoms > 0) {
+    // Pick up to 4 atoms with largest radii to reject invalid operations before allocating.
+    const int kProbes = std::min(n_atoms, 4);
+    idx.probe_atoms.reserve(static_cast<std::size_t>(kProbes));
+    std::vector<char> used(static_cast<std::size_t>(n_atoms), 0);
+    for (int p = 0; p < kProbes; ++p) {
+      int best = -1;
+      double best_r2 = -1.0;
+      for (int i = 0; i < n_atoms; ++i) {
+        if (used[static_cast<std::size_t>(i)]) {
+          continue;
+        }
+        const double r2 = atoms[static_cast<std::size_t>(i)].position.squaredNorm();
+        if (r2 > best_r2) {
+          best_r2 = r2;
+          best = i;
+        }
+      }
+      if (best >= 0) {
+        used[static_cast<std::size_t>(best)] = 1;
+        idx.probe_atoms.push_back(best);
+      }
+    }
+  }
   return idx;
 }
 
@@ -410,16 +505,18 @@ std::string classify_operations(const std::vector<Operation>& ops,
                                 bool spherical_top,
                                 double angle_tol);
 
-bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis);
+bool classify_proper_rotation(
+    const Mat3& M, int& order, int& power, Vec3& axis, int max_order = 48);
 
-bool tag_operation_from_matrix(Operation& neu, double matrix_tol);
+bool tag_operation_from_matrix(Operation& neu, double matrix_tol, int max_order = 48);
 
 void close_group(std::vector<Operation>& ops,
                  const std::vector<Atom>& atoms,
                  const ElementIndex& by_z,
                  double match_tol,
                  double matrix_tol,
-                 int max_order);
+                 int max_order,
+                 int max_axis_order = 48);
 
 void assign_conjugacy_classes(std::vector<Operation>& ops, double matrix_tol);
 

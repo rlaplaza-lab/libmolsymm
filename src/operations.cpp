@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numeric>
 #include <utility>
 
 namespace molsymm::detail {
@@ -60,26 +61,33 @@ permutation(const std::vector<Atom>& atoms, const ElementIndex& by_z, const Mat3
   if (n <= 0) {
     return {};
   }
-  const int j0 = find_image(atoms, by_z, 0, R, tol);
-  if (j0 < 0) {
-    return {};
-  }
-  int j_last = j0;
-  if (n > 1) {
-    j_last = find_image(atoms, by_z, n - 1, R, tol);
-    if (j_last < 0 || j_last == j0) {
+  const int n_probes = static_cast<int>(std::min<std::size_t>(by_z.probe_atoms.size(), 4));
+  std::array<int, 4> probe_dst{};
+  for (int p = 0; p < n_probes; ++p) {
+    const int dst = find_image(atoms, by_z, by_z.probe_atoms[static_cast<std::size_t>(p)], R, tol);
+    if (dst < 0) {
       return {};
     }
+    for (int q = 0; q < p; ++q) {
+      if (probe_dst[static_cast<std::size_t>(q)] == dst) {
+        return {};
+      }
+    }
+    probe_dst[static_cast<std::size_t>(p)] = dst;
   }
+
   std::vector<int> image(static_cast<std::size_t>(n), -1);
   std::vector<char> taken(static_cast<std::size_t>(n), 0);
-  image[0] = j0;
-  taken[static_cast<std::size_t>(j0)] = 1;
-  if (n > 1) {
-    image[static_cast<std::size_t>(n - 1)] = j_last;
-    taken[static_cast<std::size_t>(j_last)] = 1;
+  for (int p = 0; p < n_probes; ++p) {
+    const int src = by_z.probe_atoms[static_cast<std::size_t>(p)];
+    const int dst = probe_dst[static_cast<std::size_t>(p)];
+    image[static_cast<std::size_t>(src)] = dst;
+    taken[static_cast<std::size_t>(dst)] = 1;
   }
-  for (int i = 1; i < n - 1; ++i) {
+  for (int i = 0; i < n; ++i) {
+    if (image[static_cast<std::size_t>(i)] >= 0) {
+      continue;
+    }
     const int j = find_image(atoms, by_z, i, R, tol);
     if (j < 0 || taken[static_cast<std::size_t>(j)]) {
       return {};
@@ -90,11 +98,12 @@ permutation(const std::vector<Atom>& atoms, const ElementIndex& by_z, const Mat3
   return image;
 }
 
-bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis) {
+bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis, int max_order) {
   const double tr = M.trace();
   const double c = std::clamp((tr - 1.0) * 0.5, -1.0, 1.0);
   Vec3 skew(M(2, 1) - M(1, 2), M(0, 2) - M(2, 0), M(1, 0) - M(0, 1));
-  const double s = 0.5 * skew.norm();
+  const double skew_norm = skew.norm();
+  const double s = 0.5 * skew_norm;
   const double ang = std::atan2(s, c); // [0, π]
   if (ang < 1e-8) {
     order = 1;
@@ -102,10 +111,10 @@ bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis)
     axis = Vec3::UnitZ();
     return true;
   }
-  if (skew.norm() > 1e-8) {
-    axis = skew.normalized();
+  if (skew_norm > 1e-4 || (c > 0.0 && skew_norm > 1e-8)) {
+    axis = skew / skew_norm;
   } else {
-    // 180°: axis is the +1 eigenvector.
+    // Near 180°: axis is the +1 eigenvector of the symmetric part.
     Eigen::SelfAdjointEigenSolver<Mat3> es(0.5 * (M + M.transpose()));
     axis = Vec3::UnitZ();
     for (int k = 0; k < 3; ++k) {
@@ -116,18 +125,24 @@ bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis)
     }
   }
 
+  const int cap = std::max(max_order, 2);
   constexpr double kAngTol = 1e-3;
+  const double turns = ang / (2.0 * kPi);
   int best_n = 0;
   int best_k = 1;
   double best_err = 1e9;
-  for (int n = 2; n <= 48; ++n) {
-    for (int k = 1; k <= n / 2; ++k) {
-      const double err = std::abs(ang - 2.0 * kPi * k / n);
-      if (err < best_err - 1e-15 ||
-          (std::abs(err - best_err) <= 1e-15 && (best_n == 0 || n < best_n))) {
-        best_err = err;
-        best_n = n;
-        best_k = k;
+  for (int n = 2; n <= cap; ++n) {
+    const int k = static_cast<int>(std::lround(turns * static_cast<double>(n)));
+    if (k < 1 || k > n / 2) {
+      continue;
+    }
+    const double err = std::abs(ang - 2.0 * kPi * k / n);
+    if (err < best_err - 1e-12 && std::gcd(k, n) == 1) {
+      best_err = err;
+      best_n = n;
+      best_k = k;
+      if (best_err < 1e-10) {
+        break;
       }
     }
   }
@@ -139,7 +154,7 @@ bool classify_proper_rotation(const Mat3& M, int& order, int& power, Vec3& axis)
   return true;
 }
 
-bool tag_operation_from_matrix(Operation& neu, double matrix_tol) {
+bool tag_operation_from_matrix(Operation& neu, double matrix_tol, int max_order) {
   const Mat3& M = neu.matrix;
   const double det = M.determinant();
   const double tr = M.trace();
@@ -164,7 +179,7 @@ bool tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     int ord = 0;
     int pow = 0;
     Vec3 ax = Vec3::UnitZ();
-    if (!classify_proper_rotation(M, ord, pow, ax)) {
+    if (!classify_proper_rotation(M, ord, pow, ax, max_order)) {
       return false;
     }
     if (ord <= 1) {
@@ -198,7 +213,7 @@ bool tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     }
     neu.kind = OperationKind::ImproperRotation;
     Vec3 ax(M(2, 1) - M(1, 2), M(0, 2) - M(2, 0), M(1, 0) - M(0, 1));
-    if (ax.norm() < 1e-8) {
+    if (ax.norm() < 1e-4) {
       Eigen::SelfAdjointEigenSolver<Mat3> es(0.5 * (M + M.transpose()));
       for (int k = 0; k < 3; ++k) {
         if (std::abs(es.eigenvalues()(k) + 1.0) < 0.5) {
@@ -212,28 +227,17 @@ bool tag_operation_from_matrix(Operation& neu, double matrix_tol) {
     } else {
       neu.axis = Vec3::UnitZ();
     }
-    neu.order = 2;
-    neu.power = 1;
-    Mat3 P = Mat3::Identity();
-    bool found_ord = false;
-    for (int ord = 1; ord <= 48; ++ord) {
-      P = M * P;
-      if (matrices_equal(P, Mat3::Identity(), matrix_tol)) {
-        neu.order = ord;
-        found_ord = true;
-        break;
-      }
-    }
-    if (!found_ord) {
-      return false;
-    }
     const Mat3 proper = reflection_matrix(neu.axis) * M;
     int prop_ord = 0;
     int prop_pow = 0;
     Vec3 prop_ax = neu.axis;
-    if (classify_proper_rotation(proper, prop_ord, prop_pow, prop_ax) && prop_ord >= 2 &&
-        neu.order % prop_ord == 0) {
-      neu.power = prop_pow * (neu.order / prop_ord);
+    if (!classify_proper_rotation(proper, prop_ord, prop_pow, prop_ax, max_order) || prop_ord < 2) {
+      return false;
+    }
+    neu.order = prop_ord;
+    neu.power = prop_pow;
+    if (prop_ax.squaredNorm() > 1e-24) {
+      neu.axis = prop_ax.normalized();
     }
     neu.plane = PlaneKind::None;
     return true;
@@ -271,6 +275,20 @@ std::vector<int> compose_or_match(const std::vector<Atom>& atoms,
   return permutation(atoms, by_z, M, tol);
 }
 
+bool contains_matrix(const std::vector<Operation>& ops,
+                     const std::vector<double>& traces,
+                     const Mat3& M,
+                     double tr,
+                     double matrix_tol,
+                     double trace_tol) {
+  for (std::size_t k = 0; k < ops.size(); ++k) {
+    if (std::abs(traces[k] - tr) <= trace_tol && matrices_equal(ops[k].matrix, M, matrix_tol)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 template <typename TryBuild>
 void close_frontier(std::vector<Operation>& ops,
                     double matrix_tol,
@@ -279,6 +297,12 @@ void close_frontier(std::vector<Operation>& ops,
   if (static_cast<int>(ops.size()) > max_order) {
     throw Error("group order exceeded max_group_order");
   }
+  const double trace_tol = 3.0 * matrix_tol;
+  std::vector<double> traces;
+  traces.reserve(static_cast<std::size_t>(std::min(max_order, 256)));
+  for (const Operation& op : ops) {
+    traces.push_back(op.matrix.trace());
+  }
   std::size_t done = 0;
   while (done < ops.size()) {
     const std::size_t n = ops.size();
@@ -286,10 +310,8 @@ void close_frontier(std::vector<Operation>& ops,
       const std::size_t j_start = (i < done) ? done : 0;
       for (std::size_t j = j_start; j < n; ++j) {
         const Mat3 M = ops[i].matrix * ops[j].matrix;
-        const bool exists = std::any_of(ops.begin(), ops.end(), [&](const Operation& op) {
-          return matrices_equal(op.matrix, M, matrix_tol);
-        });
-        if (exists) {
+        const double tr = M.trace();
+        if (contains_matrix(ops, traces, M, tr, matrix_tol, trace_tol)) {
           continue;
         }
         Operation neu;
@@ -300,6 +322,7 @@ void close_frontier(std::vector<Operation>& ops,
         if (static_cast<int>(ops.size()) + 1 > max_order) {
           throw Error("group order exceeded max_group_order");
         }
+        traces.push_back(tr);
         ops.push_back(std::move(neu));
       }
     }
@@ -314,7 +337,8 @@ void close_group(std::vector<Operation>& ops,
                  const ElementIndex& by_z,
                  double match_tol,
                  double matrix_tol,
-                 int max_order) {
+                 int max_order,
+                 int max_axis_order) {
   const bool has_e = std::any_of(ops.begin(), ops.end(), [](const Operation& op) {
     return op.kind == OperationKind::Identity;
   });
@@ -341,6 +365,7 @@ void close_group(std::vector<Operation>& ops,
               ops.end());
   }
 
+  const int tag_cap = std::max(48, max_axis_order);
   close_frontier(
       ops, matrix_tol, max_order, [&](const Operation& lhs, const Operation& rhs, Operation& neu) {
         if (!atoms.empty()) {
@@ -349,7 +374,7 @@ void close_group(std::vector<Operation>& ops,
             return false;
           }
         }
-        return tag_operation_from_matrix(neu, matrix_tol);
+        return tag_operation_from_matrix(neu, matrix_tol, tag_cap);
       });
 }
 
@@ -364,23 +389,55 @@ void close_group_abstract(std::vector<Operation>& ops, double matrix_tol, int ma
     e.matrix = Mat3::Identity();
     ops.push_back(std::move(e));
   }
+  const int tag_cap = std::max(48, max_order);
   for (Operation& op : ops) {
     if (op.kind == OperationKind::Identity &&
         matrices_equal(op.matrix, Mat3::Identity(), matrix_tol)) {
       continue;
     }
-    if (!tag_operation_from_matrix(op, matrix_tol)) {
+    if (!tag_operation_from_matrix(op, matrix_tol, tag_cap)) {
       throw Error("unrecognized symmetry operation matrix");
     }
   }
+  dedupe_operations(ops, matrix_tol);
+  if (static_cast<int>(ops.size()) > max_order) {
+    throw Error("group order exceeded max_group_order");
+  }
 
-  close_frontier(
-      ops, matrix_tol, max_order, [&](const Operation&, const Operation&, Operation& neu) {
-        if (!tag_operation_from_matrix(neu, matrix_tol)) {
-          throw Error("unrecognized symmetry operation matrix");
-        }
-        return true;
-      });
+  // Cayley-graph BFS: right-multiplying by the initial generators generates any finite group.
+  std::vector<Mat3> gens;
+  gens.reserve(ops.size());
+  for (const Operation& op : ops) {
+    if (op.kind != OperationKind::Identity) {
+      gens.push_back(op.matrix);
+    }
+  }
+  const double trace_tol = 3.0 * matrix_tol;
+  std::vector<double> traces;
+  traces.reserve(static_cast<std::size_t>(std::min(max_order, 256)));
+  for (const Operation& op : ops) {
+    traces.push_back(op.matrix.trace());
+  }
+  for (std::size_t head = 0; head < ops.size(); ++head) {
+    const Mat3 base = ops[head].matrix;
+    for (const Mat3& g : gens) {
+      const Mat3 M = base * g;
+      const double tr = M.trace();
+      if (contains_matrix(ops, traces, M, tr, matrix_tol, trace_tol)) {
+        continue;
+      }
+      Operation neu;
+      neu.matrix = M;
+      if (!tag_operation_from_matrix(neu, matrix_tol, tag_cap)) {
+        throw Error("unrecognized symmetry operation matrix");
+      }
+      if (static_cast<int>(ops.size()) + 1 > max_order) {
+        throw Error("group order exceeded max_group_order");
+      }
+      traces.push_back(tr);
+      ops.push_back(std::move(neu));
+    }
+  }
 }
 
 void assign_conjugacy_classes(std::vector<Operation>& ops, double matrix_tol) {

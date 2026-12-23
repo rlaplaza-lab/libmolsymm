@@ -483,11 +483,268 @@ void test_co2_subgroup_projection() {
         expect(!ud.irreps.empty() && ud.irreps[0] == "Σu+", "CO2 carbon z is Σu+");
         saw_u = true;
       } else {
-        expect(!ud.irreps.empty() && ud.irreps[0] == "Σg+", "CO2 oxygen z is Σg+");
+        expect(ud.irreps.size() == 2 && ud.irreps[0] == "Σg+" && ud.irreps[1] == "Σu+",
+               "CO2 oxygen z spans Σg+ and Σu+");
         saw_g = true;
       }
     }
     expect(saw_u && saw_g, "CO2 has center Σu+ and end Σg+");
+  }
+}
+
+void test_audit_regressions() {
+  // 1. Elongated planar C2v / C2h / Cs (accidental deg_yz): principal axis stays on z.
+  {
+    std::vector<int> z;
+    std::vector<double> xyz;
+    for (int k = 1; k <= 5; ++k) {
+      const double x = 1.4 * k;
+      const double y = 0.02 * x * x;
+      z.push_back(6);
+      xyz.insert(xyz.end(), {x, y, 0.0});
+      z.push_back(6);
+      xyz.insert(xyz.end(), {-x, y, 0.0});
+    }
+    const auto a = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(a.point_group == "C2v", "elongated planar C2v");
+    expect_orthogonal(a, "elongated planar C2v");
+    expect_c2v_b_split(a, "elongated planar C2v");
+    for (const auto& op : a.operations) {
+      if (op.kind == molsymm::OperationKind::ProperRotation) {
+        expect(std::abs(op.axis.normalized().z()) > 0.99, "elongated C2v C2 on z");
+        expect(std::abs(chi_on(a, "A2", op) - 1.0) < 1e-6, "elongated C2v A2(C2) = +1");
+      }
+    }
+  }
+  {
+    std::vector<int> z;
+    std::vector<double> xyz;
+    for (int k = 1; k <= 5; ++k) {
+      const double x = 1.4 * k;
+      const double y = (k % 2 == 1) ? 0.35 : -0.35;
+      z.push_back(6);
+      xyz.insert(xyz.end(), {x, y, 0.0});
+      z.push_back(6);
+      xyz.insert(xyz.end(), {-x, -y, 0.0});
+    }
+    const auto a = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(a.point_group == "C2h", "elongated planar C2h");
+    expect_orthogonal(a, "elongated planar C2h");
+    for (const auto& op : a.operations) {
+      if (op.kind == molsymm::OperationKind::ProperRotation) {
+        expect(std::abs(op.axis.normalized().z()) > 0.99, "elongated C2h C2 on z");
+      } else if (op.kind == molsymm::OperationKind::Reflection) {
+        expect(op.plane == molsymm::PlaneKind::Horizontal, "elongated C2h sigma_h horizontal");
+      }
+    }
+  }
+  {
+    const std::vector<int> z{6, 6, 6, 6, 6, 8};
+    const std::vector<double> xyz{
+        -6.0, 0.0, 0.0, -3.0, 0.1, 0.0, 0.0, 0.0, 0.0, 3.0, 0.2, 0.0, 6.0, 0.0, 0.0, 7.2, 0.4, 0.0};
+    const auto a = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(a.point_group == "Cs", "elongated planar Cs");
+    for (const auto& op : a.operations) {
+      if (op.kind == molsymm::OperationKind::Reflection) {
+        expect(std::abs(op.axis.normalized().z()) > 0.99, "elongated Cs normal on z");
+      }
+    }
+  }
+
+  // 2. Spherical-inertia D2d: S4 stays on z and character table is orthogonal.
+  {
+    const double mC = molsymm::atomic_mass(6);
+    const double mO = molsymm::atomic_mass(8);
+    const double w1 = 1.0;
+    const double u1 = 1.0;
+    const double w2 = 0.5;
+    const double u2 = std::sqrt(2.0 * w2 * w2 + mC / mO);
+    const std::vector<int> z{6, 6, 6, 6, 8, 8, 8, 8};
+    const std::vector<double> xyz{w1, u1, 0, -w1, 0, u1, w1, -u1, 0, -w1, 0, -u1,
+                                  w2, u2, 0, -w2, 0, u2, w2, -u2, 0, -w2, 0, -u2};
+    const auto a = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(a.point_group == "D2d", "spherical-inertia D2d");
+    expect_orthogonal(a, "spherical-inertia D2d");
+    for (const auto& op : a.operations) {
+      if (op.kind == molsymm::OperationKind::ImproperRotation) {
+        expect(std::abs(op.axis.normalized().z()) > 0.99, "spherical-inertia D2d S4 on z");
+      }
+    }
+  }
+
+  // 3. Spherical-inertia C3, C5, S6 (orbit centroids & triple plane normals)
+  //    and 2*tol pairwise triangle-inequality tolerance.
+  {
+    const double mC = molsymm::atomic_mass(6);
+    const double mO = molsymm::atomic_mass(8);
+    const double r1 = 5.0;
+    const double h1 = 4.0;
+    const double h2 = h1 * mC / mO;
+    const double r2 = std::sqrt(2.0 * (mC * h1 * h1 * (1.0 + mC / mO) - 0.5 * mC * r1 * r1) / mO);
+    const Eigen::Matrix3d rot =
+        Eigen::AngleAxisd(0.7, molsymm::Vec3(1.0, 2.0, 0.5).normalized()).toRotationMatrix();
+    auto make_two_ring_spherical = [&](int n, double twist, double dr) {
+      std::vector<int> z(static_cast<std::size_t>(2 * n), 6);
+      std::vector<double> xyz;
+      for (int i = 0; i < n; ++i) {
+        const double ang = 2.0 * kPi * i / n;
+        const double delta = (i == 0) ? dr : ((i == 1) ? -dr : 0.0);
+        const molsymm::Vec3 p =
+            rot * molsymm::Vec3((r1 + delta) * std::cos(ang), (r1 + delta) * std::sin(ang), h1);
+        xyz.insert(xyz.end(), {p.x(), p.y(), p.z()});
+      }
+      for (int i = 0; i < n; ++i) {
+        z[static_cast<std::size_t>(n + i)] = 8;
+        const double ang = 2.0 * kPi * i / n + twist;
+        const double delta = (i == 0) ? -dr : ((i == 1) ? dr : 0.0);
+        const molsymm::Vec3 p =
+            rot * molsymm::Vec3((r2 + delta) * std::cos(ang), (r2 + delta) * std::sin(ang), -h2);
+        xyz.insert(xyz.end(), {p.x(), p.y(), p.z()});
+      }
+      return molsymm::Molecule(z, xyz);
+    };
+    for (int n : {3, 5}) {
+      const auto a = molsymm::analyze(make_two_ring_spherical(n, 0.35, 0.0));
+      expect(a.point_group == "C" + std::to_string(n),
+             "spherical-inertia C" + std::to_string(n) + " got " + a.point_group);
+    }
+
+    molsymm::Tolerances tol;
+    tol.primary = 1e-2;
+    expect(molsymm::analyze(make_two_ring_spherical(3, 0.4, 0.42 * tol.primary), tol).point_group ==
+               "C3",
+           "perturbed C3 within 2*tol distance bound");
+
+    std::vector<int> zs6{6, 6, 6, 6, 6, 6, 8, 8, 8, 8, 8, 8};
+    std::vector<double> xyzs6;
+    for (const auto& [r, twist] : {std::pair{3.0, 0.0}, std::pair{5.0, 0.3}}) {
+      const double h = r / std::sqrt(2.0);
+      for (int i = 0; i < 3; ++i) {
+        const double a = 2.0 * kPi * i / 3.0 + twist;
+        const molsymm::Vec3 p = rot * molsymm::Vec3(r * std::cos(a), r * std::sin(a), h);
+        xyzs6.insert(xyzs6.end(), {p.x(), p.y(), p.z(), -p.x(), -p.y(), -p.z()});
+      }
+    }
+    const auto as6 = molsymm::analyze(molsymm::Molecule(zs6, xyzs6));
+    expect(as6.point_group == "S6", "spherical-inertia S6 got " + as6.point_group);
+  }
+
+  // 4. Degenerate-inertia C2 under small-angle rotations (no AxisSet shadowing).
+  {
+    const double mC = molsymm::atomic_mass(6);
+    const double mO = molsymm::atomic_mass(8);
+    const double mF = molsymm::atomic_mass(9);
+    const double mCl = molsymm::atomic_mass(17);
+    const double z1 =
+        std::sqrt((2.0 * mC * 25.0 + 8.0 * mF + 8.0 * mCl) / (2.0 * mC * (1.0 + mC / mO)));
+    const double z2 = z1 * mC / mO;
+    const double y4 = 2.0 * mF / mCl;
+    const std::vector<int> z{6, 6, 8, 8, 9, 9, 17, 17};
+    const std::vector<double> base_xyz{5.0,  0.0, z1,   -5.0, 0.0, z1,   0.0, 1.0,
+                                       -z2,  0.0, -1.0, -z2,  2.0, 2.0,  0.0, -2.0,
+                                       -2.0, 0.0, 2.0,  -y4,  0.0, -2.0, y4,  0.0};
+    const molsymm::Molecule base(z, base_xyz);
+    for (double ang : {0.001, 0.003, 0.006, 0.009}) {
+      const Eigen::Matrix3d R = Eigen::AngleAxisd(ang, molsymm::Vec3::UnitY()).toRotationMatrix();
+      molsymm::Molecule m = base;
+      for (auto& at : m.atoms) {
+        at.position = R * at.position;
+      }
+      expect(molsymm::analyze(m).point_group == "C2", "degenerate C2 no shadowing");
+    }
+  }
+
+  // 6. Subgroup preserved_subgroup never exceeds current point group; odd S3 labeled S3;
+  //    reflection PlaneKind tags are constant within conjugacy classes.
+  {
+    const std::vector<int> z{54, 9, 9, 9, 9};
+    const std::vector<double> xyz{0, 0, 0, 1.9, 0, 0, -1.9, 0, 0, 0, 1.9, 0, 0, -1.9, 0};
+    auto a = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(a.point_group == "D4h", "XeF4 D4h");
+    for (std::size_t i = 0; i < a.operations.size(); ++i) {
+      if (a.operations[i].kind != molsymm::OperationKind::Reflection) {
+        continue;
+      }
+      for (std::size_t j = i + 1; j < a.operations.size(); ++j) {
+        if (a.operations[j].kind == molsymm::OperationKind::Reflection &&
+            a.operations[j].class_index == a.operations[i].class_index) {
+          expect(a.operations[j].plane == a.operations[i].plane,
+                 "D4h reflections in same class share PlaneKind");
+        }
+      }
+    }
+    a.select_subgroup("C2v");
+    const auto ds = molsymm::unique_displacements(a);
+    for (const auto& ud : ds.displacements) {
+      expect(ud.preserved_subgroup == "C2v" || ud.preserved_subgroup == "Cs" ||
+                 ud.preserved_subgroup == "C1",
+             "XeF4->C2v preserved_subgroup <= C2v, got " + ud.preserved_subgroup);
+    }
+  }
+  {
+    const auto oh = molsymm::analyze(sf6());
+    int n_h = 0;
+    int n_d = 0;
+    for (const auto& op : oh.operations) {
+      if (op.kind != molsymm::OperationKind::Reflection) {
+        continue;
+      }
+      if (op.plane == molsymm::PlaneKind::Horizontal) {
+        ++n_h;
+      } else if (op.plane == molsymm::PlaneKind::Dihedral) {
+        ++n_d;
+      }
+    }
+    expect(n_h == 3 && n_d == 6, "SF6 Oh has 3 Horizontal and 6 Dihedral reflections");
+  }
+  {
+    const std::vector<int> z{5, 1, 1, 1};
+    const std::vector<double> xyz{
+        0, 0, 0, 1, 0, 0, -0.5, std::sqrt(3.0) * 0.5, 0, -0.5, -std::sqrt(3.0) * 0.5, 0};
+    const auto bh3 = molsymm::analyze(molsymm::Molecule(z, xyz));
+    expect(bh3.point_group == "D3h", "BH3 D3h");
+    expect(has_class_label(bh3, "S3") && !has_class_label(bh3, "S6"), "BH3 S3 labeled S3");
+    for (const auto& op : bh3.operations) {
+      if (op.kind == molsymm::OperationKind::ImproperRotation) {
+        expect(op.order == 3, "BH3 improper op has order 3");
+      }
+    }
+  }
+
+  // 7. gradient_from_energies preserves Td symmetry on anharmonic Morse potential;
+  //    unique_displacements rejects step <= 0.
+  {
+    const auto ch4 = molsymm::analyze(methane());
+    const auto ds = molsymm::unique_displacements(ch4, 1e-2);
+    auto morse = [](const molsymm::Molecule& m) {
+      double e = 0.0;
+      for (int i = 0; i < m.size(); ++i) {
+        for (int j = i + 1; j < m.size(); ++j) {
+          const double r = (m.atoms[static_cast<std::size_t>(i)].position -
+                            m.atoms[static_cast<std::size_t>(j)].position)
+                               .norm();
+          const double x = 1.0 - std::exp(-1.5 * (r - 1.5));
+          e += x * x;
+        }
+      }
+      return e;
+    };
+    std::vector<double> ep(ds.displacements.size());
+    std::vector<double> em(ds.displacements.size());
+    for (std::size_t u = 0; u < ds.displacements.size(); ++u) {
+      ep[u] = morse(ds.plus[u]);
+      em[u] = morse(ds.minus[u]);
+    }
+    const Eigen::VectorXd g = ds.gradient_from_energies(ep, em);
+    expect(g.segment<3>(0).norm() < 1e-12, "methane central C gradient is zero by Td symmetry");
+
+    bool threw_zero = false;
+    try {
+      (void)molsymm::unique_displacements(ch4, 0.0);
+    } catch (const molsymm::Error&) {
+      threw_zero = true;
+    }
+    expect(threw_zero, "unique_displacements rejects step=0");
   }
 }
 
@@ -500,6 +757,7 @@ void test_group_math() {
   test_water_b1_mulliken();
   test_cubic_subgroups();
   test_co2_subgroup_projection();
+  test_audit_regressions();
   if (g_failed) {
     throw std::runtime_error(std::to_string(g_failed) + " group-math failures (" +
                              std::to_string(g_passed) + " checks passed)");

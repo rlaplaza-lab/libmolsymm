@@ -135,7 +135,7 @@ CharacterTable table_cnv(int n) {
     }
     if (n % 2 == 0) {
       if (b_irrep) {
-        r.push_back(-1.0);
+        r.push_back(((n / 2) % 2 == 0) ? 1.0 : -1.0);
       } else if (j == 0) {
         r.push_back(1.0);
       } else {
@@ -241,58 +241,6 @@ CharacterTable double_irreps(const CharacterTable& base,
 }
 
 int rotation_power(const Operation& op);
-
-// Flip so the largest-magnitude component is non-negative (±n are equivalent).
-void dominant_positive(Vec3& u) {
-  int imax = 0;
-  for (int i = 1; i < 3; ++i) {
-    if (std::abs(u[i]) > std::abs(u[imax])) {
-      imax = i;
-    }
-  }
-  if (u[imax] < 0.0) {
-    u = -u;
-  }
-}
-
-// C2'/σv vs C2''/σd for even-n axial groups by azimuth of the axis/normal.
-bool is_prime_in_plane(const Vec3& axis, int n) {
-  if (axis.norm() < 1e-12 || n < 2) {
-    return true;
-  }
-  Vec3 u = axis.normalized();
-  // Mulliken C2v (molecule in yz): σ(xz) with normal ‖ y is the prime vertical plane,
-  // so out-of-plane x transforms as B1.
-  if (n == 2) {
-    dominant_positive(u);
-    const double ax = std::abs(u.x());
-    const double ay = std::abs(u.y());
-    if (std::abs(ay - ax) > 1e-4) {
-      return ay > ax;
-    }
-    // Oh face-diagonal normals sit at 45°; split by quadrant.
-    return u.x() * u.y() >= 0.0;
-  }
-  const double phi = std::atan2(u.y(), u.x());
-  const double period = kPi / static_cast<double>(n);
-  const double two_period = 2.0 * period;
-  const double half = 0.5 * period;
-  // Fold into [0, period]; interior angles decide prime vs not.
-  double t = std::fmod(std::abs(phi), two_period);
-  if (t > period) {
-    t = two_period - t;
-  }
-  // Abs-fold maps both σv and σd onto the half-period ray (e.g. 22.5° for
-  // n=4 from Dnd→Cnv). Split that tie with the directed sector, as for n=2.
-  if (std::abs(t - half) <= 1e-8) {
-    double td = std::fmod(phi, two_period);
-    if (td < 0.0) {
-      td += two_period;
-    }
-    return td < period;
-  }
-  return t < half;
-}
 
 int e_index(const std::string& base) {
   auto pos = base.find('_');
@@ -406,7 +354,7 @@ double axial_improper_base_chi(
       int ord = 0;
       int pow = 0;
       Vec3 ax = Vec3::UnitZ();
-      if (classify_proper_rotation(-op.matrix, ord, pow, ax) && ord >= 2) {
+      if (classify_proper_rotation(-op.matrix, ord, pow, ax, std::max(48, n)) && ord >= 2) {
         return axial_principal_chi(base, pow, ord, n);
       }
     }

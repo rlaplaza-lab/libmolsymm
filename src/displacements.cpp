@@ -165,7 +165,7 @@ std::string preserved_subgroup_of(const Analysis& analysis, int atom, const Vec3
     if (op.kind == OperationKind::Reflection) {
       has_sigma = true;
     } else if (op.kind == OperationKind::ProperRotation) {
-      max_cn = std::max(max_cn, op.order);
+      max_cn = std::max(max_cn, detail::effective_rotation_order(op));
     }
   }
   if (has_sigma && max_cn >= 2) {
@@ -222,6 +222,9 @@ Molecule to_original_frame(const Analysis& analysis, const Molecule& frame_mol) 
 } // namespace
 
 DisplacementSet unique_displacements(const Analysis& analysis, double step) {
+  if (!std::isfinite(step) || step <= 0.0) {
+    throw Error("displacement step must be finite and positive");
+  }
   DisplacementSet set;
   set.step = step;
   set.analysis = analysis;
@@ -269,9 +272,11 @@ DisplacementSet unique_displacements(const Analysis& analysis, double step) {
         ud.preserved_subgroup = (dir.z() > 0.5) ? "Cinfv" : "Cs";
         if (analysis.point_group == "Dinfh") {
           if (dir.z() > 0.5) {
-            ud.irreps = {on_center ? "Σu+" : "Σg+"};
+            ud.irreps = on_center ? std::vector<std::string>{"Σu+"}
+                                  : std::vector<std::string>{"Σg+", "Σu+"};
           } else {
-            ud.irreps = {on_center ? "Πu" : "Πg"};
+            ud.irreps =
+                on_center ? std::vector<std::string>{"Πu"} : std::vector<std::string>{"Πg", "Πu"};
           }
         } else {
           ud.irreps = {(dir.z() > 0.5) ? "Σ+" : "Π"};
@@ -335,18 +340,27 @@ Eigen::VectorXd DisplacementSet::gradient_from_energies(std::span<const double> 
     throw Error("energy array size mismatch");
   }
 
-  // Build gradient in analysis frame, scatter each unique derivative with R
+  // Build gradient in analysis frame, averaging over stabilizer images per target atom
+  // so non-totally-symmetric displacements cancel anharmonic finite-difference bias.
   Eigen::VectorXd g_frame = Eigen::VectorXd::Zero(3 * n);
+  std::vector<Vec3> contrib(static_cast<std::size_t>(n));
+  std::vector<int> counts(static_cast<std::size_t>(n));
   for (std::size_t u = 0; u < displacements.size(); ++u) {
     const double dE = (e_plus[u] - e_minus[u]) / (2.0 * step);
     const UniqueDisplacement& ud = displacements[u];
-    std::vector<char> hit(n, 0);
+    std::fill(contrib.begin(), contrib.end(), Vec3::Zero());
+    std::fill(counts.begin(), counts.end(), 0);
     for (const DisplacementImage& im : ud.images) {
-      if (hit[static_cast<std::size_t>(im.target_atom)]) {
-        continue;
+      const auto tgt = static_cast<std::size_t>(im.target_atom);
+      contrib[tgt] += im.rotation * ud.direction;
+      ++counts[tgt];
+    }
+    for (int i = 0; i < n; ++i) {
+      const int cnt = counts[static_cast<std::size_t>(i)];
+      if (cnt > 0) {
+        g_frame.segment<3>(3 * i) +=
+            (dE / static_cast<double>(cnt)) * contrib[static_cast<std::size_t>(i)];
       }
-      hit[static_cast<std::size_t>(im.target_atom)] = 1;
-      g_frame.segment<3>(3 * im.target_atom) += dE * (im.rotation * ud.direction);
     }
   }
 
@@ -405,11 +419,12 @@ DisplacementSet::hessian_from_gradients(std::span<const Eigen::VectorXd> g_plus,
     expand_ops = &linear_ops;
   }
 
+  // Each column of the displacement basis E is supported on a single atom's 3 rows, so
+  // H E = C decouples into N independent 3x3 normal-equation solves in O(N^2) total time.
   std::vector<std::vector<Vec3>> atom_dirs(static_cast<std::size_t>(n));
-  std::vector<Eigen::VectorXd> e_cols;
-  std::vector<Eigen::VectorXd> c_cols;
-  e_cols.reserve(static_cast<std::size_t>(n3));
-  c_cols.reserve(static_cast<std::size_t>(n3));
+  std::vector<Mat3> gram(static_cast<std::size_t>(n), Mat3::Zero());
+  Eigen::MatrixXd rhs = Eigen::MatrixXd::Zero(n3, n3);
+  Eigen::VectorXd c_img(n3);
 
   for (std::size_t u = 0; u < displacements.size(); ++u) {
     if (g_plus[u].size() != n3 || g_minus[u].size() != n3) {
@@ -440,32 +455,34 @@ DisplacementSet::hessian_from_gradients(std::span<const Eigen::VectorXd> g_plus,
       }
       seen_dirs.push_back(d_rot);
 
-      Eigen::VectorXd e_img = Eigen::VectorXd::Zero(n3);
-      e_img.segment<3>(3 * target) = d_rot;
-
-      Eigen::VectorXd c_img = Eigen::VectorXd::Zero(n3);
       for (int i = 0; i < n; ++i) {
         const int j = op.image[static_cast<std::size_t>(i)];
         c_img.segment<3>(3 * j) = (op.matrix * col.segment<3>(3 * i)) / nrm;
       }
-      e_cols.push_back(std::move(e_img));
-      c_cols.push_back(std::move(c_img));
+      gram[static_cast<std::size_t>(target)].noalias() += d_rot * d_rot.transpose();
+      rhs.middleCols<3>(3 * target).noalias() += c_img * d_rot.transpose();
     }
   }
 
   Eigen::MatrixXd H_f = Eigen::MatrixXd::Zero(n3, n3);
-  if (!e_cols.empty()) {
-    const int m = static_cast<int>(e_cols.size());
-    Eigen::MatrixXd E(n3, m);
-    Eigen::MatrixXd C(n3, m);
-    for (int k = 0; k < m; ++k) {
-      E.col(k) = e_cols[static_cast<std::size_t>(k)];
-      C.col(k) = c_cols[static_cast<std::size_t>(k)];
+  for (int target = 0; target < n; ++target) {
+    const Mat3& G = gram[static_cast<std::size_t>(target)];
+    if (G.squaredNorm() < 1e-24) {
+      continue;
     }
-    // H E = C  <=>  E^T H^T = C^T
-    H_f = E.transpose().completeOrthogonalDecomposition().solve(C.transpose()).transpose();
-    H_f = 0.5 * (H_f + H_f.transpose());
+    Eigen::SelfAdjointEigenSolver<Mat3> es(G);
+    const Vec3& ev = es.eigenvalues();
+    const double cutoff = 1e-12 * std::max(ev.maxCoeff(), 1.0);
+    Vec3 inv_ev = Vec3::Zero();
+    for (int k = 0; k < 3; ++k) {
+      if (ev(k) > cutoff) {
+        inv_ev(k) = 1.0 / ev(k);
+      }
+    }
+    const Mat3 G_pinv = es.eigenvectors() * inv_ev.asDiagonal() * es.eigenvectors().transpose();
+    H_f.middleCols<3>(3 * target).noalias() = rhs.middleCols<3>(3 * target) * G_pinv;
   }
+  H_f = 0.5 * (H_f + H_f.transpose());
 
   return rotate_mat3n(H_f, Rinv);
 }
@@ -575,25 +592,75 @@ Eigen::MatrixXd symmetrize_hessian(const Analysis& analysis, const Eigen::Matrix
       avg = paired;
     }
   } else if (!analysis.operations.empty()) {
-    int nop = 0;
-    Eigen::Matrix<double, 3, Eigen::Dynamic> strip(3, n3);
+    std::vector<const Operation*> valid_ops;
+    valid_ops.reserve(analysis.operations.size());
     for (const Operation& op : analysis.operations) {
-      if (static_cast<int>(op.image.size()) != n) {
-        continue;
-      }
-      ++nop;
-      const Mat3 Rt = op.matrix.transpose();
-      for (int i = 0; i < n; ++i) {
-        const int ii = op.image[static_cast<std::size_t>(i)];
-        strip.noalias() = op.matrix * H_f.middleRows<3>(3 * i);
-        for (int j = 0; j < n; ++j) {
-          const int jj = op.image[static_cast<std::size_t>(j)];
-          avg.block<3, 3>(3 * ii, 3 * jj).noalias() += strip.middleCols<3>(3 * j) * Rt;
-        }
+      if (static_cast<int>(op.image.size()) == n) {
+        valid_ops.push_back(&op);
       }
     }
-    if (nop > 0) {
-      avg /= static_cast<double>(nop);
+    if (!valid_ops.empty()) {
+      // Average only orbit-representative rows, then expand to remaining rows via
+      // H_avg[h(r), h(j)] = R_h H_avg[r, j] R_h^T in O(N^2) total work.
+      std::vector<int> rep_of(static_cast<std::size_t>(n), -1);
+      std::vector<const Operation*> op_from_rep(static_cast<std::size_t>(n), nullptr);
+      std::vector<int> reps;
+      for (int i = 0; i < n; ++i) {
+        if (rep_of[static_cast<std::size_t>(i)] >= 0) {
+          continue;
+        }
+        reps.push_back(i);
+        rep_of[static_cast<std::size_t>(i)] = i;
+        for (const Operation* op : valid_ops) {
+          const int v = op->image[static_cast<std::size_t>(i)];
+          if (v >= 0 && v < n && rep_of[static_cast<std::size_t>(v)] < 0) {
+            rep_of[static_cast<std::size_t>(v)] = i;
+            op_from_rep[static_cast<std::size_t>(v)] = op;
+          }
+        }
+      }
+
+      Eigen::Matrix<double, 3, Eigen::Dynamic> strip(3, n3);
+      std::vector<int> inv_img(static_cast<std::size_t>(n), -1);
+      for (const Operation* op : valid_ops) {
+        std::fill(inv_img.begin(), inv_img.end(), -1);
+        for (int k = 0; k < n; ++k) {
+          const int img = op->image[static_cast<std::size_t>(k)];
+          if (img >= 0 && img < n) {
+            inv_img[static_cast<std::size_t>(img)] = k;
+          }
+        }
+        const Mat3 Rt = op->matrix.transpose();
+        for (int r : reps) {
+          const int src = inv_img[static_cast<std::size_t>(r)];
+          if (src < 0) {
+            continue;
+          }
+          strip.noalias() = op->matrix * H_f.middleRows<3>(3 * src);
+          for (int j = 0; j < n; ++j) {
+            const int jj = op->image[static_cast<std::size_t>(j)];
+            avg.block<3, 3>(3 * r, 3 * jj).noalias() += strip.middleCols<3>(3 * j) * Rt;
+          }
+        }
+      }
+
+      const double inv_nop = 1.0 / static_cast<double>(valid_ops.size());
+      for (int r : reps) {
+        avg.middleRows<3>(3 * r) *= inv_nop;
+      }
+      for (int v = 0; v < n; ++v) {
+        const Operation* op = op_from_rep[static_cast<std::size_t>(v)];
+        if (op == nullptr) {
+          continue;
+        }
+        const int r = rep_of[static_cast<std::size_t>(v)];
+        const Mat3 Rt = op->matrix.transpose();
+        strip.noalias() = op->matrix * avg.middleRows<3>(3 * r);
+        for (int j = 0; j < n; ++j) {
+          const int jj = op->image[static_cast<std::size_t>(j)];
+          avg.block<3, 3>(3 * v, 3 * jj).noalias() = strip.middleCols<3>(3 * j) * Rt;
+        }
+      }
     }
   } else {
     avg = H_f;

@@ -128,6 +128,14 @@ void test_oh_plans() {
       std::find(d9d_a.subgroups.begin(), d9d_a.subgroups.end(), "D3d") != d9d_a.subgroups.end() &&
           std::find(d9d_a.subgroups.begin(), d9d_a.subgroups.end(), "S6") != d9d_a.subgroups.end(),
       "D9d lists D3d and S6");
+
+  // Groups with axis order > 48 (within kMaxOrder = 240) realize and include generic sites.
+  for (const char* pg : {"C49", "C50", "D25h", "D25d"}) {
+    const auto sites = molsymm::wyckoff_positions(pg);
+    const bool has_gen = std::any_of(
+        sites.begin(), sites.end(), [](const auto& s) { return s.degrees_of_freedom == 3; });
+    expect(!sites.empty() && has_gen, std::string(pg) + " high-order wyckoff positions");
+  }
 }
 
 void test_d2h_axes() {

@@ -376,13 +376,19 @@ def test_regressions_and_kwargs() -> None:
     except (RuntimeError, TypeError, ValueError):
         pass
 
-    # wyckoff_plans accepts numpy integer scalars and rejects bools.
+    # wyckoff_plans accepts numpy integer scalars and 1-D integer arrays, and rejects bools.
     assert len(molsymm.wyckoff_plans("Oh", int(np.int64(12)))) >= 2
     assert len(molsymm.wyckoff_plans("Oh", np.int64(12))) >= 2  # type: ignore[arg-type]
+    assert len(molsymm.wyckoff_plans("Td", np.array([6, 1, 1, 1, 1]))) >= 1  # type: ignore[arg-type]
     try:
         molsymm.wyckoff_plans("Oh", True)
         raise AssertionError("expected TypeError for bool n_sites")
     except TypeError:
+        pass
+    try:
+        a.displacements(0.0)
+        raise AssertionError("expected RuntimeError for zero displacement step")
+    except RuntimeError:
         pass
 
     plan = molsymm.wyckoff_plan("Oh", ["1a", "6a"], [16, 9])

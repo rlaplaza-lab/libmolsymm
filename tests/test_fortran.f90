@@ -64,6 +64,11 @@ program test_fortran
       print *, "ms_symmetrize_data failed"
       nfail = nfail + 1
     end if
+    call ms_symmetrize_data(z, xyz, "C2v", sym_xyz, sym_rmsd, status, forces_out=f_out)
+    if (status == 0) then
+      print *, "expected forces_out without forces to fail"
+      nfail = nfail + 1
+    end if
   end block
 
   call ms_unique_displacements(handle, 1.0d-3, dhandle, status)
@@ -89,6 +94,16 @@ program test_fortran
     end do
     gp_zero = 0.0d0
     gm_zero = 0.0d0
+    call ms_hessian_from_gradients(dhandle, gp_zero(1:10), gm_zero, hess_rec, status)
+    if (status == 0) then
+      print *, "expected short g_plus to fail"
+      nfail = nfail + 1
+    end if
+    call ms_hessian_from_gradients(dhandle, gp_zero, gm_zero, hess_rec(1:10), status)
+    if (status == 0) then
+      print *, "expected short hess_out to fail"
+      nfail = nfail + 1
+    end if
     call ms_hessian_from_gradients(dhandle, gp_zero, gm_zero, hess_rec, status)
     if (status /= 0 .or. maxval(abs(hess_rec)) > 1.0d-10) then
       print *, "ms_hessian_from_gradients failed"
@@ -117,6 +132,11 @@ program test_fortran
       end if
       call ms_n_copies(fhandle, ncopies, status)
       if (status /= 0 .or. ncopies < 1_c_int) nfail = nfail + 1
+      block
+        integer(c_int) :: ncopy_at
+        call ms_copy_n_atoms(fhandle, 1_c_int, ncopy_at, status)
+        if (status /= 0 .or. ncopy_at < 1_c_int) nfail = nfail + 1
+      end block
       copy_atoms = 0_c_int
       call ms_copy_atoms(fhandle, 1_c_int, copy_atoms, status)
       if (status /= 0 .or. copy_atoms(1) < 1_c_int .or. copy_atoms(1) > 3_c_int) then
@@ -136,6 +156,11 @@ program test_fortran
     else
       call ms_assembly_n_pieces(ahandle, npieces, status)
       if (npieces /= 1) nfail = nfail + 1
+      block
+        integer(c_int) :: npiece_at
+        call ms_assembly_piece_n_atoms(ahandle, 1_c_int, npiece_at, status)
+        if (status /= 0 .or. npiece_at /= 2_c_int) nfail = nfail + 1
+      end block
       piece_atoms = 0_c_int
       call ms_assembly_piece_atoms(ahandle, 1_c_int, piece_atoms, status)
       if (status /= 0 .or. piece_atoms(1) /= 1_c_int) nfail = nfail + 1

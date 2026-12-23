@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <ranges>
 #include <utility>
 
@@ -499,9 +500,10 @@ bool needs_principal_z(const std::string& name) {
 }
 
 Vec3 principal_axis_of(const std::string& name, int n, const std::vector<Operation>& ops) {
-  if (name[0] == 'S') {
+  if (!name.empty() && (name[0] == 'S' || name == "D2d")) {
+    const int sn = (name == "D2d") ? 4 : n;
     for (const Operation& op : ops) {
-      if (is_sn_generator(op, n)) {
+      if (is_sn_generator(op, sn)) {
         return op.axis.normalized();
       }
     }
@@ -509,10 +511,12 @@ Vec3 principal_axis_of(const std::string& name, int n, const std::vector<Operati
   int best_order = 0;
   Vec3 best = Vec3::UnitZ();
   for (const Operation& op : ops) {
-    if (op.kind == OperationKind::ProperRotation && op.axis.norm() > 1e-12 &&
-        op.order > best_order) {
-      best_order = op.order;
-      best = op.axis.normalized();
+    if (op.kind == OperationKind::ProperRotation && op.axis.norm() > 1e-12) {
+      const int eff_order = detail::effective_rotation_order(op);
+      if (eff_order > best_order) {
+        best_order = eff_order;
+        best = op.axis.normalized();
+      }
     }
   }
   if (best_order >= 2) {
@@ -925,6 +929,15 @@ void Analysis::select_subgroup(const std::string& name) {
   }
 
   operations = std::move(kept);
+  for (Operation& op : operations) {
+    if (op.kind == OperationKind::ProperRotation && op.order > 1 && op.power > 0) {
+      const int g = std::gcd(op.order, op.power);
+      if (g > 1 && (n <= 0 || op.order > n)) {
+        op.order /= g;
+        op.power /= g;
+      }
+    }
+  }
   point_group = name;
   reorient_principal_to_z(*this, name, n);
   detail::populate_group_metadata(*this, n);

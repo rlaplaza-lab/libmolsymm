@@ -7,9 +7,9 @@ module molsymm
   public :: ms_displacement_geometry, ms_hessian_from_gradients, ms_release_displacements
   public :: ms_last_error, ms_zatom, ms_zmatrix_to_xyz, ms_analyze_zmatrix
   public :: ms_fragmentation, ms_release_fragmentation, ms_n_representatives
-  public :: ms_representative_atom, ms_n_copies, ms_copy_atoms, ms_fragment_mask
+  public :: ms_representative_atom, ms_n_copies, ms_copy_n_atoms, ms_copy_atoms, ms_fragment_mask
   public :: ms_reconstruct, ms_subgroup_assembly, ms_release_assembly
-  public :: ms_assembly_n_pieces, ms_assembly_piece_atoms, ms_assemble
+  public :: ms_assembly_n_pieces, ms_assembly_piece_n_atoms, ms_assembly_piece_atoms, ms_assemble
   public :: ms_wyckoff_positions, ms_release_wyckoff_table, ms_wyckoff_n_sites
   public :: ms_wyckoff_site_label, ms_wyckoff_site_multiplicity, ms_wyckoff_site_dof
   public :: ms_wyckoff_plans_nsites, ms_release_wyckoff_plans, ms_wyckoff_n_plans
@@ -625,6 +625,11 @@ contains
       status = -1_c_int
       return
     end if
+    if ((present(forces_out) .and. .not. present(forces)) .or. &
+        (present(hessian_out) .and. .not. present(hessian))) then
+      status = -1_c_int
+      return
+    end if
     n3 = 3 * n
     if (present(forces)) then
       if (size(forces, 1) /= 3 .or. size(forces, 2) < n) then
@@ -746,6 +751,25 @@ contains
     real(c_double), intent(in) :: g_plus(:), g_minus(:)
     real(c_double), intent(out) :: hess_out(:)
     integer(c_int), intent(out) :: status
+    integer(c_int) :: nd, nat
+    integer(c_size_t) :: n3, need_g, need_h
+    status = molsymm_n_displacements(dhandle, nd)
+    if (status /= 0) return
+    status = molsymm_displacement_n_atoms(dhandle, nat)
+    if (status /= 0) return
+    if (nat <= 0_c_int .or. nd < 0_c_int) then
+      status = -1_c_int
+      return
+    end if
+    n3 = 3_c_size_t * int(nat, c_size_t)
+    need_g = int(nd, c_size_t) * n3
+    need_h = n3 * n3
+    if (size(g_plus, kind=c_size_t) < need_g .or. &
+        size(g_minus, kind=c_size_t) < need_g .or. &
+        size(hess_out, kind=c_size_t) < need_h) then
+      status = -1_c_int
+      return
+    end if
     status = molsymm_hessian_from_gradients(dhandle, g_plus, g_minus, hess_out)
   end subroutine
 
@@ -781,6 +805,13 @@ contains
     type(c_ptr), intent(in) :: fhandle
     integer(c_int), intent(out) :: n, status
     status = molsymm_n_copies(fhandle, n)
+  end subroutine
+
+  subroutine ms_copy_n_atoms(fhandle, copy, n, status)
+    type(c_ptr), intent(in) :: fhandle
+    integer(c_int), intent(in) :: copy
+    integer(c_int), intent(out) :: n, status
+    status = molsymm_copy_n_atoms(fhandle, copy - 1_c_int, n)
   end subroutine
 
   subroutine ms_copy_atoms(fhandle, copy, atoms, status)
@@ -866,6 +897,13 @@ contains
     type(c_ptr), intent(in) :: ahandle
     integer(c_int), intent(out) :: n, status
     status = molsymm_assembly_n_pieces(ahandle, n)
+  end subroutine
+
+  subroutine ms_assembly_piece_n_atoms(ahandle, piece, n, status)
+    type(c_ptr), intent(in) :: ahandle
+    integer(c_int), intent(in) :: piece
+    integer(c_int), intent(out) :: n, status
+    status = molsymm_assembly_piece_n_atoms(ahandle, piece - 1_c_int, n)
   end subroutine
 
   subroutine ms_assembly_piece_atoms(ahandle, piece, atoms, status)
