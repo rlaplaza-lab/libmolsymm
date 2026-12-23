@@ -484,7 +484,7 @@ std::vector<WyckoffSite> wyckoff_positions_from_ops(const std::vector<Operation>
       if (stabilizer(ops, g, kPosTol).size() == 1) {
         break;
       }
-      const double t = static_cast<double>(attempt + 1);
+      const auto t = static_cast<double>(attempt + 1);
       g = Vec3(0.91 + 0.61803398875 * std::sin(1.7 * t),
                0.37 + 0.75487766625 * std::cos(2.3 * t),
                0.53 + 0.56984029099 * std::sin(3.1 * t));

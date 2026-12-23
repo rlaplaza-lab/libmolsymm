@@ -584,21 +584,30 @@ void test_audit_regressions() {
     const Eigen::Matrix3d rot =
         Eigen::AngleAxisd(0.7, molsymm::Vec3(1.0, 2.0, 0.5).normalized()).toRotationMatrix();
     auto make_two_ring_spherical = [&](int n, double twist, double dr) {
-      std::vector<int> z(static_cast<std::size_t>(2 * n), 6);
+      std::vector<int> z;
+      z.reserve(static_cast<std::size_t>(n) * 2);
       std::vector<double> xyz;
+      auto radial_delta = [&](int idx, double sign) {
+        if (idx == 0) {
+          return sign * dr;
+        }
+        if (idx == 1) {
+          return -sign * dr;
+        }
+        return 0.0;
+      };
       for (int i = 0; i < n; ++i) {
+        z.push_back(6);
         const double ang = 2.0 * kPi * i / n;
-        const double delta = (i == 0) ? dr : ((i == 1) ? -dr : 0.0);
-        const molsymm::Vec3 p =
-            rot * molsymm::Vec3((r1 + delta) * std::cos(ang), (r1 + delta) * std::sin(ang), h1);
+        const double r = r1 + radial_delta(i, 1.0);
+        const molsymm::Vec3 p = rot * molsymm::Vec3(r * std::cos(ang), r * std::sin(ang), h1);
         xyz.insert(xyz.end(), {p.x(), p.y(), p.z()});
       }
       for (int i = 0; i < n; ++i) {
-        z[static_cast<std::size_t>(n + i)] = 8;
+        z.push_back(8);
         const double ang = 2.0 * kPi * i / n + twist;
-        const double delta = (i == 0) ? -dr : ((i == 1) ? dr : 0.0);
-        const molsymm::Vec3 p =
-            rot * molsymm::Vec3((r2 + delta) * std::cos(ang), (r2 + delta) * std::sin(ang), -h2);
+        const double r = r2 + radial_delta(i, -1.0);
+        const molsymm::Vec3 p = rot * molsymm::Vec3(r * std::cos(ang), r * std::sin(ang), -h2);
         xyz.insert(xyz.end(), {p.x(), p.y(), p.z()});
       }
       return molsymm::Molecule(z, xyz);
