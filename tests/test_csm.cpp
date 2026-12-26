@@ -483,11 +483,222 @@ void test_large_bucket_and_errors() {
          "NaN coordinate throws");
 }
 
+molsymm::Molecule make_polyhedron(const std::vector<molsymm::Vec3>& verts,
+                                  bool with_center = false) {
+  molsymm::Molecule mol;
+  mol.atoms.reserve(verts.size() + (with_center ? 1U : 0U));
+  if (with_center) {
+    mol.atoms.push_back({6, molsymm::Vec3::Zero(), 0.0});
+  }
+  for (const molsymm::Vec3& v : verts) {
+    mol.atoms.push_back({with_center ? 9 : 1, v, 0.0});
+  }
+  return mol;
+}
+
+std::vector<molsymm::Vec3> ring_verts(int n, double r = 1.0, double z = 0.0, double phase = 0.0) {
+  std::vector<molsymm::Vec3> v;
+  v.reserve(static_cast<std::size_t>(n));
+  for (int k = 0; k < n; ++k) {
+    const double a = phase + 2.0 * molsymm::test::kPi * static_cast<double>(k) / n;
+    v.emplace_back(r * std::cos(a), r * std::sin(a), z);
+  }
+  return v;
+}
+
+std::vector<molsymm::Vec3> twisted_prism(int n, double r, double z, double twist) {
+  auto v = ring_verts(n, r, z, 0.5 * twist);
+  auto bot = ring_verts(n, r, -z, -0.5 * twist);
+  v.insert(v.end(), bot.begin(), bot.end());
+  return v;
+}
+
+molsymm::Molecule rotate_and_shuffle(const molsymm::Molecule& mol, std::mt19937& rng) {
+  std::normal_distribution<double> nd(0.0, 1.0);
+  molsymm::Vec3 axis(nd(rng), nd(rng), nd(rng));
+  if (axis.norm() < 1e-6) {
+    axis = molsymm::Vec3::UnitZ();
+  }
+  const molsymm::Mat3 R =
+      Eigen::AngleAxisd(std::abs(nd(rng)) + 0.35, axis.normalized()).toRotationMatrix();
+  const molsymm::Vec3 shift(nd(rng), nd(rng), nd(rng));
+  std::vector<int> perm(mol.atoms.size());
+  std::iota(perm.begin(), perm.end(), 0);
+  std::shuffle(perm.begin(), perm.end(), rng);
+  molsymm::Molecule out;
+  out.atoms.reserve(mol.atoms.size());
+  for (int idx : perm) {
+    molsymm::Atom a = mol.atoms[static_cast<std::size_t>(idx)];
+    a.position = R * a.position + shift;
+    out.atoms.push_back(a);
+  }
+  return out;
+}
+
+void test_literature_shape_and_symmetry_measures() {
+  // Literature CShM/CSM benchmarks (Zabrodsky et al. JACS 1992/1993; Pinsky & Avnir Inorg. Chem.
+  // 1998; Alvarez et al. NJC 2002, Chem. Eur. J. 2004/2005, JACS 2004, CCR 2005; SHAPE/COSYMLIB).
+  // For single-DOF orbits (TP-3/D3h, T-4/Td, SP-4/D4h, PP-5/D5h, OC-6/Oh, HP-6/D6h, CU-8/Oh,
+  // OP-8/D8h, IC-12/Ih, COC-12/Oh), CSM S(G) is mathematically identical to CShM S(P).
+  const double pi = molsymm::test::kPi;
+  const double s2 = std::sqrt(2.0);
+  const double s3 = std::sqrt(3.0);
+  const double s5 = std::sqrt(5.0);
+  const double r_o = std::sqrt(2.0 / 3.0);
+  const double z_o = std::sqrt(1.0 / 3.0);
+  std::mt19937 rng(202604); // NOLINT(cert-msc32-c,cert-msc51-cpp) — reproducible test
+
+  auto check = [&](const char* label,
+                   const molsymm::Molecule& mol,
+                   const char* pg,
+                   double expected,
+                   double tol = 1e-4) {
+    const molsymm::Molecule m = rotate_and_shuffle(mol, rng);
+    const auto res = molsymm::csm(m, pg);
+    expect(std::abs(res.value - expected) < tol,
+           std::string(label) + " S(" + pg + "): expect " + std::to_string(expected) + " got " +
+               std::to_string(res.value));
+    verify_csm_projection(m, pg, res);
+  };
+
+  // Canonical polyhedra (CN = 3, 4, 5, 6, 8, 12).
+  const std::vector<molsymm::Vec3> ts3{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}};
+  const std::vector<molsymm::Vec3> t4{{1, 1, 1}, {1, -1, -1}, {-1, 1, -1}, {-1, -1, 1}};
+  const std::vector<molsymm::Vec3> sp4 = ring_verts(4);
+  const std::vector<molsymm::Vec3> ss4{{0, 0, 1}, {0, 0, -1}, {1, 0, 0}, {0, 1, 0}};
+  auto vtbpy4 = ring_verts(3);
+  vtbpy4.emplace_back(0, 0, 1);
+  auto voc5 = ring_verts(4);
+  voc5.emplace_back(0, 0, 1);
+  auto tbpy5 = ring_verts(3);
+  tbpy5.emplace_back(0, 0, 1);
+  tbpy5.emplace_back(0, 0, -1);
+  const std::vector<molsymm::Vec3> oc6{
+      {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+  const auto tpr6 = twisted_prism(3, 1.0, 0.5 * s3, 0.0);
+  const auto hp6 = ring_verts(6);
+  auto ppy6 = ring_verts(5);
+  ppy6.emplace_back(0, 0, 1);
+  const auto cu8 = twisted_prism(4, r_o, z_o, 0.0);
+  const double z_sa = std::pow(2.0, -0.75);
+  const auto sapr8 = twisted_prism(4, 1.0, z_sa, 0.25 * pi);
+  auto hbpy8 = ring_verts(6);
+  hbpy8.emplace_back(0, 0, 1);
+  hbpy8.emplace_back(0, 0, -1);
+  const auto op8 = ring_verts(8);
+  const double phi = 0.5 * (1.0 + s5);
+  std::vector<molsymm::Vec3> ic12;
+  std::vector<molsymm::Vec3> coc12;
+  for (double a : {-1.0, 1.0}) {
+    for (double b : {-1.0, 1.0}) {
+      ic12.emplace_back(0, a, b * phi);
+      ic12.emplace_back(a, b * phi, 0);
+      ic12.emplace_back(b * phi, 0, a);
+      coc12.emplace_back(a, b, 0);
+      coc12.emplace_back(a, 0, b);
+      coc12.emplace_back(0, a, b);
+    }
+  }
+  auto acoc12 = ring_verts(6);
+  auto caps = twisted_prism(3, 1.0 / s3, r_o, 0.0);
+  for (const auto& p : caps) {
+    acoc12.emplace_back(p.x() * std::cos(pi / 6.0) - p.y() * std::sin(pi / 6.0),
+                        p.x() * std::sin(pi / 6.0) + p.y() * std::cos(pi / 6.0),
+                        p.z());
+  }
+
+  const double r_sa_u = 1.0 / std::sqrt(1.0 + std::pow(2.0, -1.5));
+  const double ov_sapr_cu = r_sa_u * (r_o * std::cos(pi / 8.0) + z_sa * z_o);
+  const double ex_ic_coc = 10.0 * (5.0 - 2.0 * s5); // 5.278640
+
+  // CN = 3, 4, 5, 6, 8, 12 reference values (bare Ln and centered MLn where distinct).
+  check("TS-3 (L3)", make_polyhedron(ts3), "D3h", 25.0 * (2.0 - s3));
+  check("TS-3 (ML3)", make_polyhedron(ts3, true), "D3h", 100.0 * (17.0 - 8.0 * s3) / 33.0);
+  check("T-4 (ML4)", make_polyhedron(t4, true), "D4h", 100.0 / 3.0);
+  check("SP-4 (ML4)", make_polyhedron(sp4, true), "Td", 100.0 / 3.0);
+  check("SS-4 (L4)", make_polyhedron(ss4), "Td", 100.0 * (10.0 - 6.0 * s2) / 21.0);
+  check("SS-4 (L4)", make_polyhedron(ss4), "D4h", 100.0 * (4.0 - 2.0 * s2) / 7.0);
+  check("SS-4 (ML4)", make_polyhedron(ss4, true), "Td", 100.0 * (53.0 - 30.0 * s2) / 108.0);
+  check("SS-4 (ML4)", make_polyhedron(ss4, true), "D4h", 100.0 * (21.0 - 10.0 * s2) / 36.0);
+  check("vTBPY-4 (L4)", make_polyhedron(vtbpy4), "Td", 100.0 * (6.0 - 4.0 * s2) / 15.0);
+  check("vTBPY-4 (ML4)", make_polyhedron(vtbpy4, true), "Td", 100.0 * (31.0 - 20.0 * s2) / 76.0);
+  check("PP-5", make_polyhedron(ring_verts(5)), "Ci", 10.0 * (5.0 - s5));
+  check("vOC-5", make_polyhedron(voc5), "D5h", 31.754778, 1e-3);
+  check("TBPY-5", make_polyhedron(tbpy5), "D5h", 37.069161, 1e-3);
+  // CSM S(OC-6, D3h) = 16.667 (free z/r) vs CShM S(TPR-6, OC-6) = S(TPR-6, Oh) = 16.737.
+  check("OC-6", make_polyhedron(oc6), "D3h", 100.0 / 6.0);
+  check("OC-6", make_polyhedron(oc6), "D6h", 100.0 / 3.0);
+  check("TPR-6 (L6)", make_polyhedron(tpr6), "Oh", 100.0 * (4.0 - 2.0 * s2) / 7.0);
+  check("TPR-6 (ML6)", make_polyhedron(tpr6, true), "Oh", 100.0 * (4.0 - 2.0 * s2) / 7.0);
+  check("TPR-6 (L6)", make_polyhedron(tpr6), "D6h", 33.675223, 1e-3);
+  check("HP-6", make_polyhedron(hp6), "Oh", 100.0 / 3.0);
+  check("PPY-6 (L6)", make_polyhedron(ppy6), "Oh", 30.153065, 1e-3);
+  check("PPY-6 (ML6)", make_polyhedron(ppy6, true), "Oh", 30.436996, 1e-3);
+  check("CU-8", make_polyhedron(cu8), "D4d", (200.0 / 3.0) * std::pow(std::sin(pi / 8.0), 2));
+  check("SAPR-8", make_polyhedron(sapr8), "Oh", 100.0 * (1.0 - ov_sapr_cu * ov_sapr_cu));
+  check("HBPY-8", make_polyhedron(hbpy8), "Oh", 100.0 * (7.0 - 4.0 * s2) / 16.0);
+  check("OP-8", make_polyhedron(op8), "Oh", 38.311459, 1e-3);
+  check("CU-8", make_polyhedron(cu8), "D8h", 38.311459, 1e-3);
+  check("SAPR-8", make_polyhedron(sapr8), "D8h", 26.120387, 1e-3);
+  check("COC-12", make_polyhedron(coc12), "Ih", ex_ic_coc);
+  check("IC-12", make_polyhedron(ic12), "Oh", ex_ic_coc);
+  check("ACOC-12", make_polyhedron(acoc12), "Ih", 6.432045, 1e-3);
+  check("ACOC-12", make_polyhedron(acoc12), "Oh", 7.362031, 1e-3);
+
+  // Analytical distortion pathways: D2d spread (T-4 <-> SP-4), Bailar twist (D3h <-> Oh),
+  // Jahn-Teller D4h axial stretch (OC-6), and D4 twist (CU-8 <-> D4d).
+  const double th_td = std::acos(z_o);
+  for (double th : {th_td, 0.5 * (th_td + 0.5 * pi), 4.0 * pi / 9.0}) {
+    const double st = std::sin(th);
+    const double ct = std::cos(th);
+    const auto m = make_polyhedron({{st, 0, ct}, {-st, 0, ct}, {0, st, -ct}, {0, -st, -ct}});
+    check("D2d spread", m, "Td", 100.0 * std::pow(std::sin(th - th_td), 2));
+    check("D2d spread", m, "D4h", 100.0 * ct * ct);
+  }
+  for (double deg : {0.0, 30.0, 60.0}) {
+    const double ph = deg * pi / 180.0;
+    const auto m = make_polyhedron(twisted_prism(3, r_o, z_o, ph));
+    const double cos_oh = (2.0 / 3.0) * std::cos(0.5 * ((pi / 3.0) - ph)) + (1.0 / 3.0);
+    check("Bailar twist", m, "D3h", (200.0 / 3.0) * std::pow(std::sin(0.5 * ph), 2));
+    check("Bailar twist", m, "Oh", 100.0 * (1.0 - cos_oh * cos_oh));
+  }
+  for (double c : {0.5, 1.5, 2.0}) {
+    const auto m =
+        make_polyhedron({{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, c}, {0, 0, -c}});
+    check("Jahn-Teller", m, "Oh", 200.0 * (c - 1.0) * (c - 1.0) / (3.0 * (2.0 + c * c)));
+  }
+  for (double deg : {15.0, 22.5, 45.0}) {
+    const double ph = deg * pi / 180.0;
+    const auto m = make_polyhedron(twisted_prism(4, r_o, z_o, ph));
+    const double cos_cu = (2.0 / 3.0) * std::cos(0.5 * ph) + (1.0 / 3.0);
+    check("D4 twist", m, "Oh", 100.0 * (1.0 - cos_cu * cos_cu));
+    check("D4 twist", m, "D4d", (200.0 / 3.0) * std::pow(std::sin(0.5 * (0.25 * pi - ph)), 2));
+  }
+
+  // Heteronuclear molecular CSM: staggered ethane (D3d) -> eclipsed (D3h).
+  {
+    const double z_c = 0.77;
+    const double r_h = 1.02;
+    const double z_h = 1.15;
+    molsymm::Molecule eth;
+    eth.atoms.push_back({6, {0, 0, z_c}, 0.0});
+    eth.atoms.push_back({6, {0, 0, -z_c}, 0.0});
+    for (const auto& p : twisted_prism(3, r_h, z_h, pi / 3.0)) {
+      eth.atoms.push_back({1, p, 0.0});
+    }
+    check("ethane D3d",
+          eth,
+          "D3h",
+          100.0 * (1.5 * r_h * r_h) / (2.0 * z_c * z_c + 6.0 * (r_h * r_h + z_h * z_h)));
+  }
+}
+
 } // namespace
 
 void test_csm() {
   test_exact_zero_all_families();
   test_analytical_and_invariance();
+  test_literature_shape_and_symmetry_measures();
   test_large_bucket_and_errors();
   if (g_failed) {
     throw std::runtime_error(std::to_string(g_failed) + " csm failures (" +

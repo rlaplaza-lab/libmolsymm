@@ -456,6 +456,26 @@ def test_regressions_and_kwargs() -> None:
     assert abs(c_d4h.value - 100.0 / 3.0) < 1e-4
     assert molsymm.analyze([1, 1, 1, 1], c_d4h.positions, primary=1e-4).point_group == "D4h"
 
+    # Literature CShM/CSM spot checks (Pinsky & Avnir 1998; Alvarez et al. 2002-2005; SHAPE).
+    ss4 = np.array([[0, 0, 0], [0, 0, 1], [0, 0, -1], [1, 0, 0], [0, 1, 0]], dtype=np.float64)
+    assert abs(molsymm.csm([6, 9, 9, 9, 9], ss4, "Td").value - 9.790364) < 1e-4
+    tpr6 = np.array(
+        [
+            [np.cos(2 * np.pi * k / 3), np.sin(2 * np.pi * k / 3), s * np.sqrt(3.0) / 2]
+            for s in (1.0, -1.0)
+            for k in range(3)
+        ],
+        dtype=np.float64,
+    )
+    assert abs(molsymm.csm([1] * 6, tpr6, "Oh").value - 16.736755) < 1e-4
+    coc12 = np.array(
+        [[a, b, 0] for a in (-1, 1) for b in (-1, 1)]
+        + [[a, 0, b] for a in (-1, 1) for b in (-1, 1)]
+        + [[0, a, b] for a in (-1, 1) for b in (-1, 1)],
+        dtype=np.float64,
+    )
+    assert abs(molsymm.csm([1] * 12, coc12, "Ih").value - 10.0 * (5.0 - 2.0 * np.sqrt(5.0))) < 1e-4
+
 
 def _ops_permute(a: molsymm.Analysis, tol: float) -> bool:
     ops = a.operations
